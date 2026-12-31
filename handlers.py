@@ -16,7 +16,6 @@ from aiogram.enums import ChatAction, ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     FSInputFile,
@@ -28,6 +27,7 @@ from aiogram.types import (
 )
 
 from cache import key_for_sc_track
+from catalog import CatalogTrack, find_catalog_link
 from config import Settings
 from downloader import Downloader
 from errors import (
@@ -47,10 +47,6 @@ from sources import SOURCE_EMOJI, SOURCE_LABELS, SearchResult
 log = logging.getLogger(__name__)
 
 router = Router(name="sc_downloader")
-
-class SearchFlow(StatesGroup):
-    waiting_query = State()
-
 
 @dataclass
 class SearchSession:
@@ -136,14 +132,6 @@ router.message.middleware(_access_middleware)
 router.callback_query.middleware(_access_middleware)
 
 
-def _main_keyboard(lang: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=t("search_button", lang), callback_data="search:start")]
-        ]
-    )
-
-
 def _lang_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -167,13 +155,7 @@ def _search_results_keyboard(
         source = SOURCE_LABELS.get(r.source, r.source)
         text = f"{r.emoji} {title}{dur} · {source}"
         rows.append([InlineKeyboardButton(text=text, callback_data=f"pick:{sid}:{idx}")])
-    rows.append([InlineKeyboardButton(text=t("new_query_button", lang), callback_data="search:start")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-SOURCES_TEXT = (
-    "SoundCloud, Audius, Spotify, Deezer, Apple Music, Rutube, Dailymotion и YouTube"
-)
 
 
 # ------------------------------------------------------------------ команды
@@ -190,7 +172,6 @@ async def cmd_start(message: Message, settings: Settings, state: FSMContext, lan
         t("help_text", lang) + f"\n\n{limits}",
         parse_mode=ParseMode.HTML,
         disable_web_page_preview=True,
-        reply_markup=_main_keyboard(lang),
     )
 
 
@@ -199,7 +180,6 @@ async def cmd_help(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
     await message.answer(
         t("help_text", lang), parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-        reply_markup=_main_keyboard(lang),
     )
 
 
@@ -209,7 +189,6 @@ async def cmd_about(message: Message, state: FSMContext, lang: str) -> None:
     await message.answer(
         t("about_text", lang),
         disable_web_page_preview=True,
-        reply_markup=_main_keyboard(lang),
     )
 
 
@@ -240,32 +219,6 @@ async def cb_lang(cb: CallbackQuery, state: FSMContext) -> None:
             t("help_text", lang),
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
-            reply_markup=_main_keyboard(lang),
-        )
-
-
-@router.message(Command("search"))
-async def cmd_search(message: Message, state: FSMContext, lang: str) -> None:
-    await state.set_state(SearchFlow.waiting_query)
-    await message.answer(
-        t("search_intro", lang, sources=SOURCES_TEXT),
-        parse_mode=ParseMode.HTML,
-    )
-
-
-@router.callback_query(F.data == "search:start")
-async def cb_search_start(cb: CallbackQuery, state: FSMContext, lang: str) -> None:
-    await state.set_state(SearchFlow.waiting_query)
-    await cb.answer()
-    # старая клавиатура остаётся у сообщения — убираем кнопки
-    if cb.message is not None:
-        try:
-            await cb.message.edit_reply_markup(reply_markup=None)
-        except Exception:  # noqa: BLE001
-            pass
-        await cb.message.answer(
-            t("search_intro", lang, sources=SOURCES_TEXT),
-            parse_mode=ParseMode.HTML,
         )
 
 
@@ -301,20 +254,6 @@ async def _do_search(message: Message, query: str, downloader: Downloader, lang:
         "\n".join(lines)[:4096],
         reply_markup=_search_results_keyboard(results, sid, lang),
     )
-
-
-@router.message(SearchFlow.waiting_query, F.text & ~F.text.startswith("/"))
-async def on_search_query(message: Message, state: FSMContext, downloader: Downloader, lang: str) -> None:
-    query = (message.text or "").strip()
-    if not query:
-        return
-    # если прислали ссылку — выходим из поиска и обрабатываем как ссылку
-    if extract_soundcloud_urls(query):
-        await state.clear()
-        await _handle_urls(message, extract_soundcloud_urls(query)[0], downloader, lang)
-        return
-    await state.clear()
-    await _do_search(message, query, downloader, lang)
 
 
 @router.callback_query(F.data.startswith("pick:"))
@@ -366,15 +305,7 @@ async def cb_pick(cb: CallbackQuery, downloader: Downloader, lang: str) -> None:
             else await _make_thumbnail(downloader, downloaded.artwork_url)
         )
         await _deliver(cb.message, downloaded, thumb, downloader=downloader, lang=lang)
-        note = t("preview_note", lang) if downloaded.preview else ""
-        await _edit(
-            status,
-            t(
-                "done_with_source", lang,
-                artist=_esc(downloaded.artist), title=_esc(downloaded.title),
-                source=SOURCE_LABELS.get(downloaded.source, downloaded.source), note=note,
-            ),
-        )
+        await _delete(status)
     finally:
         downloader.release(downloaded)
 
@@ -385,13 +316,46 @@ async def cb_pick(cb: CallbackQuery, downloader: Downloader, lang: str) -> None:
 @router.message(F.text & ~F.text.startswith("/"))
 async def on_text(message: Message, downloader: Downloader, lang: str) -> None:
     text = (message.text or "").strip()
-    urls = extract_soundcloud_urls(text)
-    if urls:
-        await _handle_urls(message, urls[0], downloader, lang)
+    if await _route_link(message, text, downloader, lang):
         return
     # не ссылка — считаем текст поисковым запросом и сразу ищем по нему
     if text:
         await _do_search(message, text, downloader, lang)
+
+
+async def _route_link(message: Message, text: str, downloader: Downloader, lang: str) -> bool:
+    """Если в тексте ссылка SoundCloud или каталога — обрабатывает её и возвращает True."""
+    urls = extract_soundcloud_urls(text)
+    if urls:
+        await _handle_urls(message, urls[0], downloader, lang)
+        return True
+    if find_catalog_link(text) is not None:
+        await _handle_catalog(message, text, downloader, lang)
+        return True
+    return False
+
+
+async def _handle_catalog(message: Message, text: str, downloader: Downloader, lang: str) -> None:
+    """Ссылка Spotify / Deezer / Apple Music: берём список треков и скачиваем каждый на других источниках."""
+    link = find_catalog_link(text)
+    if link is None:
+        return
+    status_msg = await message.answer(t("resolving", lang))
+    await _send_chat_action(message, ChatAction.TYPING)
+    try:
+        collection = await downloader.resolve_catalog(link)
+    except DownloaderError as exc:
+        await _edit(status_msg, t("error_prefix", lang, reason=error_text(exc, lang)))
+        return
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Ошибка разбора ссылки каталога: %s", exc)
+        await _edit(status_msg, t("resolve_failed", lang))
+        return
+    title = collection.title or t("playlist_default_title", lang)
+    await _send_playlist(
+        message, downloader, collection.tracks, title,
+        cover_url=collection.artwork_url, status_msg=status_msg, lang=lang,
+    )
 
 
 async def _handle_urls(message: Message, url: str, downloader: Downloader, lang: str) -> None:
@@ -457,10 +421,7 @@ async def _send_single(
             else await _make_thumbnail(downloader, downloaded.artwork_url)
         )
         await _deliver(message, downloaded, thumb, downloader=downloader, lang=lang)
-        await _edit(
-            status_msg,
-            t("done", lang, artist=_esc(downloaded.artist), title=_esc(downloaded.title)),
-        )
+        await _delete(status_msg)
     finally:
         downloader.release(downloaded)
 
@@ -493,10 +454,7 @@ async def _drm_fallback(
                 else await _make_thumbnail(downloader, downloaded.artwork_url)
             )
             await _deliver(message, downloaded, thumb, downloader=downloader, lang=lang)
-            await _edit(
-                status_msg,
-                t("done", lang, artist=_esc(downloaded.artist), title=_esc(downloaded.title)),
-            )
+            await _delete(status_msg)
         finally:
             downloader.release(downloaded)
         return
@@ -699,6 +657,14 @@ async def _send_albums(
     return sent
 
 
+def _progress_text(title: str, done: int, total: int, lang: str) -> str:
+    """Индикатор плейлиста: полоса из 10 клеток и счётчик «скачано/всего»."""
+    cells = 10
+    filled = round(cells * done / total) if total else cells
+    bar = "🟩" * filled + "⬜" * (cells - filled)
+    return t("playlist_progress", lang, title=_esc(title), bar=bar, done=done, total=total)
+
+
 async def _send_playlist(
     message: Message,
     downloader: Downloader,
@@ -717,7 +683,7 @@ async def _send_playlist(
     status: Message | None = status_msg
     if status is None and not all_have_file_id:
         status = await message.answer(t("playlist_header", lang, title=_esc(title)))
-    await _edit(status, t("playlist_progress", lang, title=_esc(title), done=0, total=total))
+    await _edit(status, _progress_text(title, 0, total, lang))
 
     # обложка плейлиста — для треков без собственной обложки
     cover_thumb = (
@@ -739,12 +705,14 @@ async def _send_playlist(
         if not force and now - last_edit < 2.5:
             return
         last_edit = now
-        await _edit(status, t("playlist_progress", lang, title=_esc(title), done=done, total=total))
+        await _edit(status, _progress_text(title, done, total, lang))
 
     async def download_chunk(chunk: list) -> list[DownloadedTrack | None]:
         async def worker(track):
             nonlocal done
             try:
+                if isinstance(track, CatalogTrack):
+                    return await downloader.download_catalog_track(track)
                 return await downloader.download_track_or_alternative(track)
             except DownloaderError as exc:
                 log.info("Плейлист: «%s» пропущен: %s", track.title, exc)
@@ -801,20 +769,17 @@ async def _send_playlist(
             except BaseException:  # noqa: BLE001
                 pass
 
+    # индикатор больше не нужен: убираем его; итог пишем только если что-то не отправилось
+    await _delete(status)
     if failed:
         short = ", ".join(failed[:5]) + ("…" if len(failed) > 5 else "")
-        await _edit(
-            status,
+        await message.answer(
             t(
                 "playlist_partial_summary", lang,
                 title=_esc(title), sent=sent, total=total,
                 failed=len(failed), names=_esc(short),
             ),
-        )
-    else:
-        await _edit(
-            status,
-            t("playlist_sent_summary", lang, title=_esc(title), sent=sent, total=total),
+            parse_mode=ParseMode.HTML,
         )
 
 
@@ -880,6 +845,16 @@ async def _send_chat_action(message: Message, action: ChatAction) -> None:
         pass
 
 
+async def _delete(msg: Message | None) -> None:
+    """Убирает служебное сообщение (статус), когда результат уже отправлен."""
+    if msg is None:
+        return
+    try:
+        await msg.delete()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _edit(msg: Message | None, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
     if msg is None:
         return
@@ -929,5 +904,5 @@ def _safe_filename(name: str | None) -> str:
 
 @router.message(F.text.startswith("/"))
 async def on_unknown_command(message: Message, lang: str) -> None:
-    """Любая неизвестная команда — регистрируется последней, после /start, /search и т.д."""
+    """Любая неизвестная команда — регистрируется последней, после остальных команд."""
     await message.answer(t("unknown_command", lang))

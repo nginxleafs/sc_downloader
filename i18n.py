@@ -28,14 +28,6 @@ CATALOG: dict[str, dict[str, str]] = {
         "ru": "Неизвестная команда. /help — справка",
         "en": "Unknown command. /help — help",
     },
-    "search_button": {
-        "ru": "🔎 Поиск по названию",
-        "en": "🔎 Search by title",
-    },
-    "new_query_button": {
-        "ru": "🔁 Другой запрос",
-        "en": "🔁 New query",
-    },
     "start_limits": {
         "ru": "Лимит: до {mb} МБ и {minutes} мин на трек.",
         "en": "Limit: up to {mb} MB and {minutes} min per track.",
@@ -48,9 +40,10 @@ CATALOG: dict[str, dict[str, str]] = {
             "Что можно присылать:\n"
             "• <code>https://soundcloud.com/artist/track</code>\n"
             "• приватные ссылки с токеном <code>…/track/s-XXXX</code>\n"
-            "• ссылки на плейлисты (<code>/sets/…</code>) — скачаю <b>все</b> треки и пришлю альбомами по 10\n\n"
-            "🔎 <b>Поиск по названию</b> — просто напишите название трека и исполнителя, или нажмите «Поиск» / /search\n"
-            "Команды: /search — поиск, /help — справка, /about — информация, /lang — язык"
+            "• ссылки на плейлисты (<code>/sets/…</code>) — скачаю <b>все</b> треки и пришлю альбомами по 10\n"
+            "• ссылки Spotify, Deezer и Apple Music (трек, альбом, плейлист) — найду каждый трек и скачаю его\n\n"
+            "🔎 <b>Поиск по названию</b> — просто напишите название трека и исполнителя\n"
+            "Команды: /help — справка, /about — информация, /lang — язык"
         ),
         "en": (
             "🎧 <b>SoundCloud Downloader</b>\n\n"
@@ -59,9 +52,10 @@ CATALOG: dict[str, dict[str, str]] = {
             "What you can send:\n"
             "• <code>https://soundcloud.com/artist/track</code>\n"
             "• private links with a token <code>…/track/s-XXXX</code>\n"
-            "• playlist links (<code>/sets/…</code>) — I will download <b>all</b> tracks and send them in albums of 10\n\n"
-            "🔎 <b>Search by title</b> — just type the track title and artist, or press «Search» / /search\n"
-            "Commands: /search — search, /help — help, /about — info, /lang — language"
+            "• playlist links (<code>/sets/…</code>) — I will download <b>all</b> tracks and send them in albums of 10\n"
+            "• Spotify, Deezer and Apple Music links (track, album, playlist) — I will find each track and download it\n\n"
+            "🔎 <b>Search by title</b> — just type the track title and artist\n"
+            "Commands: /help — help, /about — info, /lang — language"
         ),
     },
     "about_text": {
@@ -74,7 +68,7 @@ CATALOG: dict[str, dict[str, str]] = {
             "Rutube, Dailymotion и YouTube. Для каталогов (Spotify/Deezer/Apple Music) бот "
             "сначала пробует найти полную версию на скачиваемых источниках; если её нет — "
             "присылает 30-секундное превью и помечает его.\n\n"
-            "Поиск по названию: /search или кнопка «Поиск»."
+            "Поиск по названию: просто напишите название трека и исполнителя."
         ),
         "en": (
             "The bot accepts SoundCloud links and sends mp3 files.\n"
@@ -85,7 +79,7 @@ CATALOG: dict[str, dict[str, str]] = {
             "Dailymotion and YouTube at once. For catalogs (Spotify/Deezer/Apple Music) the bot "
             "first tries to find the full version on downloadable sources; if there is none, "
             "it sends a 30-second preview and marks it.\n\n"
-            "Title search: /search or the «Search» button."
+            "Title search: just type the track title and artist."
         ),
     },
     "lang_pick": {
@@ -97,20 +91,6 @@ CATALOG: dict[str, dict[str, str]] = {
         "en": "Language switched: {name}",
     },
     # ------------------------------------------------------------ поиск
-    "search_intro": {
-        "ru": (
-            "🔎 <b>Поиск музыки</b>\n\n"
-            "Отправьте название трека и исполнителя (например: <i>Silva Bumpa Test Us</i>).\n"
-            "Ищу на: {sources}.\n"
-            "Потом выберите нужный вариант кнопкой.\n\n/start — отмена."
-        ),
-        "en": (
-            "🔎 <b>Music search</b>\n\n"
-            "Send the track title and artist (for example: <i>Silva Bumpa Test Us</i>).\n"
-            "Searching on: {sources}.\n"
-            "Then pick the variant you need with a button.\n\n/start — cancel."
-        ),
-    },
     "search_status": {
         "ru": (
             "🔎 Ищу: <b>{query}</b>\n"
@@ -138,8 +118,8 @@ CATALOG: dict[str, dict[str, str]] = {
         "en": "\nTap an option below to download the mp3.",
     },
     "session_expired": {
-        "ru": "⚠️ Список устарел. Запустите поиск заново: /search",
-        "en": "⚠️ The list is outdated. Start the search again: /search",
+        "ru": "⚠️ Список устарел. Напишите запрос заново.",
+        "en": "⚠️ The list is outdated. Send your query again.",
     },
     "pick_downloading": {
         "ru": "⬇️ Ищу и скачиваю: <b>{title}</b> ({label})…",
@@ -152,14 +132,6 @@ CATALOG: dict[str, dict[str, str]] = {
     "preview_note": {
         "ru": "\n⚠️ <i>Полная версия не нашлась — это 30-секундное превью.</i>",
         "en": "\n⚠️ <i>The full version was not found — this is a 30-second preview.</i>",
-    },
-    "done_with_source": {
-        "ru": "✅ Готово: {artist} — {title}\n<i>Источник: {source}</i>{note}",
-        "en": "✅ Done: {artist} — {title}\n<i>Source: {source}</i>{note}",
-    },
-    "done": {
-        "ru": "✅ Готово: {artist} — {title}",
-        "en": "✅ Done: {artist} — {title}",
     },
     # ------------------------------------------------------------ ссылки и одиночные треки
     "resolving": {
@@ -201,11 +173,11 @@ CATALOG: dict[str, dict[str, str]] = {
     "alt_none": {
         "ru": (
             "🔒 {reason}\n\n"
-            "На других источниках тоже ничего не нашлось. Попробуйте поиск по названию: /search"
+            "На других источниках тоже ничего не нашлось. Попробуйте другое название."
         ),
         "en": (
             "🔒 {reason}\n\n"
-            "Nothing was found on other sources either. Try a title search: /search"
+            "Nothing was found on other sources either. Try a different title."
         ),
     },
     "file_too_big_prefix": {
@@ -254,12 +226,8 @@ CATALOG: dict[str, dict[str, str]] = {
         "en": "📦 <b>{title}</b>",
     },
     "playlist_progress": {
-        "ru": "📦 <b>{title}</b>\n⬇️ {done}/{total}",
-        "en": "📦 <b>{title}</b>\n⬇️ {done}/{total}",
-    },
-    "playlist_sent_summary": {
-        "ru": "📦 <b>{title}</b>\n✅ Отправлено: {sent} из {total}",
-        "en": "📦 <b>{title}</b>\n✅ Sent: {sent} of {total}",
+        "ru": "📦 <b>{title}</b>\n{bar} {done}/{total}",
+        "en": "📦 <b>{title}</b>\n{bar} {done}/{total}",
     },
     "playlist_partial_summary": {
         "ru": "📦 <b>{title}</b>\n✅ Отправлено: {sent} из {total}\n❌ Не удалось: {failed} ({names})",
@@ -373,6 +341,22 @@ CATALOG: dict[str, dict[str, str]] = {
     "err_download_stream": {
         "ru": "Не удалось скачать поток: {details}",
         "en": "Could not download the stream: {details}",
+    },
+    "err_catalog_not_found": {
+        "ru": "Не нашёл «{title}» на скачиваемых источниках.",
+        "en": "Could not find «{title}» on downloadable sources.",
+    },
+    "err_catalog_unsupported": {
+        "ru": "Ссылки на плейлисты {source} пока не поддерживаются.",
+        "en": "{source} playlist links are not supported yet.",
+    },
+    "err_catalog_fetch": {
+        "ru": "Не удалось получить данные из {source}.",
+        "en": "Could not get data from {source}.",
+    },
+    "err_catalog_empty": {
+        "ru": "По этой ссылке не нашлось доступных треков.",
+        "en": "No available tracks were found for this link.",
     },
     "err_ytdlp_login": {
         "ru": "источник требует вход/куки (YouTube); попробуйте другой вариант.",

@@ -67,7 +67,9 @@ def test_search_keyboard_has_sid_in_callback_data():
     datas = [btn.callback_data for row in kb.inline_keyboard for btn in row]
     assert "pick:abc12345:0" in datas
     assert "pick:abc12345:1" in datas
-    assert datas[-1] == "search:start"
+    # кнопки «Другой запрос» нет: последняя строка — результат поиска
+    assert "search:start" not in datas
+    assert datas[-1] == "pick:abc12345:1"
 
 
 def test_search_session_sid_unique():

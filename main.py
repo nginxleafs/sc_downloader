@@ -38,14 +38,12 @@ def _setup_logging(level: str) -> None:
 _COMMANDS: dict[str, list[tuple[str, str]]] = {
     "en": [
         ("start", "Start / help"),
-        ("search", "Search by title"),
         ("help", "How to use"),
         ("about", "About the bot"),
         ("lang", "Change language"),
     ],
     "ru": [
         ("start", "Начать / справка"),
-        ("search", "Поиск по названию"),
         ("help", "Как пользоваться"),
         ("about", "О боте"),
         ("lang", "Сменить язык"),

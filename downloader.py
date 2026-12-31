@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from config import Settings
+from catalog import CatalogCollection, CatalogLink, CatalogTrack, fetch_catalog
 from cache import TrackCache, key_for_sc_track, key_for_url
 from errors import (
     DRMProtectedError,
@@ -426,6 +427,27 @@ class Downloader:
         downloaded.cache_key = key
         self.cache.put(key, downloaded)
         return downloaded
+
+    async def resolve_catalog(self, link: CatalogLink) -> CatalogCollection:
+        """Список треков по ссылке Spotify / Deezer / Apple Music (без скачивания)."""
+        return await fetch_catalog(self.http, link, limit=self.settings.max_playlist_tracks)
+
+    async def download_catalog_track(self, track: CatalogTrack) -> DownloadedTrack:
+        """Трек из каталога: ищем его на скачиваемых источниках и скачиваем там."""
+        key = key_for_sc_track(track.id)
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        for query in _alternative_queries(track):
+            alt, _candidates = await self.find_alternative(
+                query, expected_duration=track.duration, use_cache=True, track_title=track.title
+            )
+            if alt is not None:
+                self.apply_source_metadata(alt, track)
+                alt.cache_key = key
+                self.cache.put(key, alt)
+                return alt
+        raise DownloadFailedError("err_catalog_not_found", title=track.display_name)
 
     async def download_track_or_alternative(self, track: Track) -> DownloadedTrack:
         """Скачивает трек SoundCloud; если он под DRM/недоступен — ищет на других источниках."""
