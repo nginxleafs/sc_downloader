@@ -32,7 +32,8 @@ from config import Settings
 from errors import DownloaderError, FileTooBigError
 from models import DownloadedTrack
 from net import HttpClient
-from soundcloud import SoundCloud, _parse_transcodings
+from soundcloud import SoundCloud
+from tags import tag_mp3
 
 log = logging.getLogger(__name__)
 
@@ -107,20 +108,36 @@ class SearchResult:
 
 # ------------------------------------------------------------------ нормализация
 
+# Простая транслитерация кириллицы: позволяет сравнивать «kino» ↔ «кино»
+_TRANSLIT_MAP = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def _translit(text: str) -> str:
+    out: list[str] = []
+    for ch in text:
+        if "Ѐ" <= ch <= "ӿ":
+            out.append(_TRANSLIT_MAP.get(ch.lower(), ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
 
 def _norm(text: str | None) -> str:
+    """Нормализация для сравнения: юникод (кириллица и пр.) сохраняется."""
     if not text:
         return ""
-    s = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    s = re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+    s = unicodedata.normalize("NFKC", text).casefold()
+    s = re.sub(r"[\W_]+", " ", s, flags=re.UNICODE).strip()
     return s
 
 
-def score_result(query: str, title: str, duration: float | None, expected_duration: float | None) -> float:
-    q = _norm(query)
-    t = _norm(title)
-    if not q or not t:
-        return 0.0
+def _score_pair(q: str, t: str, duration: float | None, expected_duration: float | None) -> float:
     sim = difflib.SequenceMatcher(None, q, t).ratio()
     q_tokens = [w for w in q.split() if len(w) > 1]
     overlap = sum(1 for w in q_tokens if w in t) / max(1, len(q_tokens))
@@ -137,6 +154,21 @@ def score_result(query: str, title: str, duration: float | None, expected_durati
             score += 0.05
         elif diff > 120:
             score -= 0.30
+    return score
+
+
+def score_result(query: str, title: str, duration: float | None, expected_duration: float | None) -> float:
+    q = _norm(query)
+    t = _norm(title)
+    if not q or not t:
+        return 0.0
+    score = _score_pair(q, t, duration, expected_duration)
+    # для смешанных запросов (kino ↔ кино) сравниваем ещё и транслит
+    q_t = _norm(_translit(q))
+    t_t = _norm(_translit(t))
+    if q_t != q or t_t != t:
+        if q_t and t_t:
+            score = max(score, _score_pair(q_t, t_t, duration, expected_duration))
     return max(0.0, min(1.5, score))
 
 
@@ -166,20 +198,32 @@ class SourceSearch:
         query = (query or "").strip()
         if not query:
             return []
-        searchers = [
-            self._search_soundcloud(query),
-            self._search_audius(query),
-            self._search_rutube(query),
-            self._search_dailymotion(query),
-            self._search_youtube(query),
+        # (корутина, таймаут в секундах): медленный источник не должен вешать поиск целиком
+        searchers: list[tuple[Any, float]] = [
+            (self._search_soundcloud(query), 15.0),
+            (self._search_audius(query), 15.0),
+            (self._search_rutube(query), 15.0),
+            (self._search_dailymotion(query), 15.0),
+            (self._search_youtube(query), 20.0),
         ]
         if not only_downloadable:
             searchers += [
-                self._search_spotify(query),
-                self._search_deezer(query),
-                self._search_itunes(query),
+                (self._search_spotify(query), 15.0),
+                (self._search_deezer(query), 15.0),
+                (self._search_itunes(query), 15.0),
             ]
-        raw_lists = await asyncio.gather(*searchers, return_exceptions=True)
+
+        async def _run(coro: Any, timeout: float) -> list[SearchResult]:
+            try:
+                return await asyncio.wait_for(coro, timeout=timeout)
+            except asyncio.TimeoutError:
+                log.debug("Поиск: источник не ответил за %.0f с", timeout)
+                return []
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Поиск: источник упал: %s", exc)
+                return []
+
+        raw_lists = await asyncio.gather(*(_run(c, t) for c, t in searchers))
 
         merged: list[SearchResult] = []
         seen: set[str] = set()
@@ -243,13 +287,9 @@ class SourceSearch:
             return []
         out: list[SearchResult] = []
         for raw in tracks:
-            try:
-                streams = _parse_transcodings(raw)
-            except Exception:  # noqa: BLE001
-                continue
-            playable = [s for s in streams if not s.is_drm and not s.is_preview]
-            if not playable:
-                # только DRM или превью — не предлагаем
+            # transcodings в ответе поиска часто пусты/только DRM — не фильтруем по ним,
+            # потоки подберёт build_track/refresh_streams при скачивании
+            if raw.get("streamable") is False or raw.get("policy") == "BLOCK":
                 continue
             duration = (raw.get("duration") or raw.get("full_duration") or 0) / 1000 or None
             out.append(
@@ -363,7 +403,8 @@ class SourceSearch:
         return out
 
     async def _search_youtube(self, query: str) -> list[SearchResult]:
-        entries = await asyncio.to_thread(self._ytdlp_search, query, 10)
+        async with self._ytdlp_lock:
+            entries = await asyncio.to_thread(self._ytdlp_search, query, 10)
         out: list[SearchResult] = []
         for e in entries:
             vid = e.get("id")
@@ -652,6 +693,10 @@ class SourceSearch:
                 log.warning("Каталог %s: кандидат %s упал: %s", result.source, cand.url, exc)
                 continue
             track.title = track.title or result.title
+            # пользователь выбрал Spotify/Deezer — источником показываем его,
+            # а фактический канал скачивания сохраняем в played_via
+            track.played_via = f"{result.source}<-{track.source}"
+            track.source = result.source
             return track
 
         # полной версии не нашли — отдаём превью
@@ -666,8 +711,12 @@ class SourceSearch:
             raw = work_dir / "preview.bin"
             await self._http_download(preview_url, raw, timeout=60.0)
             mp3 = await self._ffmpeg_to_mp3(raw, work_dir / "track.mp3")
-            await asyncio.to_thread(
-                _tag_mp3, mp3, result.title, result.artist, result.thumbnail
+            await tag_mp3(
+                mp3,
+                title=result.title,
+                artist=result.artist,
+                artwork_url=result.thumbnail,
+                http=self.http,
             )
             size = mp3.stat().st_size
             if size > self.settings.max_file_size:
@@ -720,7 +769,13 @@ class SourceSearch:
                 headers={"User-Agent": BROWSER_UA},
             )
             mp3 = await self._ffmpeg_to_mp3(raw, work_dir / "track.mp3")
-            await asyncio.to_thread(_tag_mp3, mp3, result.title, result.artist, result.thumbnail)
+            await tag_mp3(
+                mp3,
+                title=result.title,
+                artist=result.artist,
+                artwork_url=result.thumbnail,
+                http=self.http,
+            )
             size = mp3.stat().st_size
             if size > self.settings.max_file_size:
                 raise FileTooBigError(
@@ -741,9 +796,6 @@ class SourceSearch:
         except BaseException:
             shutil.rmtree(work_dir, ignore_errors=True)
             raise
-
-    async def _download_youtube(self, url: str, work_dir: Path) -> dict[str, Any]:
-        return await asyncio.to_thread(self._ytdlp_download, url, work_dir)
 
     async def _download_ytdlp(self, result: SearchResult) -> DownloadedTrack:
         work_dir = self.settings.download_dir / f"ext-{uuid.uuid4().hex[:10]}"
@@ -787,7 +839,6 @@ class SourceSearch:
 
     async def _download_soundcloud(self, result: SearchResult) -> DownloadedTrack:
         """Скачивает SoundCloud-результат поиска нашим штатным клиентом."""
-        from downloader import _looks_like_mp3  # поздний импорт, чтобы избежать цикла
 
         raw = result.extra.get("raw") or {}
         work_dir = self.settings.download_dir / f"ext-{uuid.uuid4().hex[:10]}"
@@ -797,6 +848,15 @@ class SourceSearch:
                 raise DownloaderError("Поток недоступен (DRM).")
             audio_path, _used = await self._fetch_soundcloud_audio(track, work_dir)
             mp3 = await self._ffmpeg_to_mp3(audio_path, work_dir / "track.mp3")
+            await tag_mp3(
+                mp3,
+                title=track.title,
+                artist=track.uploader,
+                artwork_url=track.artwork_url,
+                genre=track.genre,
+                url=track.webpage_url,
+                http=self.http,
+            )
             size = mp3.stat().st_size
             if size > self.settings.max_file_size:
                 raise FileTooBigError(
@@ -854,12 +914,15 @@ class SourceSearch:
         headers: dict[str, str] | None = None,
         timeout: float = 120.0,
     ) -> int:
-        _, body, _ = await self.http.request(
-            "GET", url, params=params, headers=headers or {"User-Agent": BROWSER_UA}, timeout=timeout
+        # потоково, с проверкой лимита по ходу загрузки
+        return await self.http.download_to_file(
+            url,
+            dest,
+            params=params,
+            headers=headers or {"User-Agent": BROWSER_UA},
+            max_size=self.settings.max_file_size,
+            timeout=timeout,
         )
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(body)
-        return len(body)
 
     async def _ffmpeg_to_mp3(self, source: Path, out: Path) -> Path:
         from downloader import _looks_like_mp3
@@ -945,38 +1008,6 @@ class SourceSearch:
             return []
         entries = (info or {}).get("entries") or []
         return [e for e in entries if isinstance(e, dict)]
-
-
-def _tag_mp3(path: Path, title: str, artist: str, thumbnail: str | None = None) -> None:
-    """Пишет базовые ID3-теги (и обложку, если смогли её скачать) через mutagen."""
-    try:
-        from mutagen.id3 import APIC, ID3, TIT2, TPE1, ID3NoHeaderError
-    except ImportError:
-        return
-    try:
-        tags = ID3(str(path))
-    except ID3NoHeaderError:
-        tags = ID3()
-    tags.delall("TIT2")
-    tags.delall("TPE1")
-    if title:
-        tags.add(TIT2(encoding=3, text=title))
-    if artist:
-        tags.add(TPE1(encoding=3, text=artist))
-    if thumbnail:
-        try:
-            import urllib.request
-
-            req = urllib.request.Request(thumbnail, headers={"User-Agent": BROWSER_UA})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                img = resp.read()
-            if img:
-                mime = "image/png" if thumbnail.lower().split("?")[0].endswith(".png") else "image/jpeg"
-                tags.delall("APIC")
-                tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=img))
-        except Exception:  # noqa: BLE001
-            pass
-    tags.save(str(path))
 
 
 def _to_float(value: Any) -> float | None:

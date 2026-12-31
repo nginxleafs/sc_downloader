@@ -86,7 +86,9 @@ class Settings:
     request_timeout: float
     log_level: str
     use_cache: bool = True
-    cache_max_mb: int = 0
+    cache_max_mb: int = 2048
+    allowed_user_ids: frozenset[int] = frozenset()
+    user_cooldown: float = 3.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -95,6 +97,14 @@ class Settings:
         ffmpeg = _get("FFMPEG_PATH") or shutil.which("ffmpeg") or shutil.which("avconv")
         download_dir = Path(_get("DOWNLOAD_DIR") or (Path(tempfile.gettempdir()) / "sc_downloader"))
         cache_dir = Path(_get("CACHE_DIR") or (ROOT_DIR / ".cache"))
+        allowed: set[int] = set()
+        for chunk in (_get("ALLOWED_USER_IDS") or "").split(","):
+            chunk = chunk.strip()
+            if chunk:
+                try:
+                    allowed.add(int(chunk))
+                except ValueError:
+                    pass
         return cls(
             bot_token=token,
             sc_client_id=_get("SC_CLIENT_ID"),
@@ -112,7 +122,9 @@ class Settings:
             request_timeout=_get_float("REQUEST_TIMEOUT", 30.0),
             log_level=(_get("LOG_LEVEL") or "INFO").upper(),
             use_cache=(_get("CACHE_ENABLED") or "1").lower() not in ("0", "false", "no", "off"),
-            cache_max_mb=max(0, _get_int("CACHE_MAX_MB", 0)),
+            cache_max_mb=max(0, _get_int("CACHE_MAX_MB", 2048)),
+            allowed_user_ids=frozenset(allowed),
+            user_cooldown=max(0.0, _get_float("USER_COOLDOWN_SECONDS", 3.0)),
         )
 
     def problems(self) -> list[str]:

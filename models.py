@@ -19,3 +19,5 @@ class DownloadedTrack:
     played_via: str = ""
     source: str = "soundcloud"
     preview: bool = False
+    telegram_file_id: str | None = None
+    cache_key: str | None = None

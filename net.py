@@ -4,9 +4,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from pathlib import Path
 from typing import Any
 
 import aiohttp
+
+from errors import DownloadSizeError
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +103,9 @@ class HttpClient:
         """
         statuses = retry_statuses if retry_statuses is not None else RETRY_STATUSES
         last_exc: Exception | None = None
+        headers = dict(headers or {})
+        # ротация User-Agent: свой UA на каждый запрос, если вызывающий не задал его явно
+        headers.setdefault("User-Agent", random.choice(USER_AGENTS))
         for attempt in range(self.max_retries + 1):
             try:
                 req_timeout = aiohttp.ClientTimeout(total=timeout) if timeout else None
@@ -131,6 +137,93 @@ class HttpClient:
                 raise
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 last_exc = exc
+                if attempt < self.max_retries:
+                    delay = self._retry_delay(attempt)
+                    log.warning(
+                        "Сетевая ошибка %s (%s), повтор через %.1fс (%d/%d)",
+                        url.split("?")[0][-80:], exc.__class__.__name__, delay,
+                        attempt + 1, self.max_retries,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+        if last_exc:
+            raise last_exc
+        raise HttpError(0, url)
+
+    async def download_to_file(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        max_size: int | None = None,
+        timeout: float | None = None,
+        retry_statuses: set[int] | None = None,
+    ) -> int:
+        """Скачивает файл потоково в ``dest`` (через ``.part``), проверяя лимит размера.
+
+        Возвращает размер файла в байтах. При превышении лимита поднимает
+        ``DownloadSizeError`` (как только оно обнаружено — по ``Content-Length``
+        или по мере чтения чанков), при ошибке удаляет ``.part``.
+        """
+        statuses = retry_statuses if retry_statuses is not None else RETRY_STATUSES
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        hdrs = dict(headers or {})
+        hdrs.setdefault("User-Agent", random.choice(USER_AGENTS))
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                req_timeout = aiohttp.ClientTimeout(total=timeout) if timeout else None
+                async with self.session.request(
+                    "GET",
+                    url,
+                    params=params,
+                    headers=hdrs,
+                    proxy=self.proxy,
+                    timeout=req_timeout,
+                ) as resp:
+                    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                    if resp.status in statuses and attempt < self.max_retries:
+                        delay = self._retry_delay(attempt, resp)
+                        log.warning(
+                            "HTTP %s %s -> %s, повтор через %.1fс (%d/%d)",
+                            url.split("?")[0][-80:], resp.status, delay,
+                            attempt + 1, self.max_retries,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    if resp.status >= 400:
+                        body = await resp.read()
+                        raise HttpError(
+                            resp.status, url, body[:500].decode("utf-8", "replace"),
+                            resp_headers,
+                        )
+                    length = resp.headers.get("Content-Length")
+                    if max_size and length and length.isdigit() and int(length) > max_size:
+                        raise DownloadSizeError(int(length), max_size)
+                    size = 0
+                    try:
+                        with part.open("wb") as fh:
+                            async for chunk in resp.content.iter_chunked(64 * 1024):
+                                size += len(chunk)
+                                if max_size and size > max_size:
+                                    raise DownloadSizeError(size, max_size)
+                                fh.write(chunk)
+                    except BaseException:
+                        part.unlink(missing_ok=True)
+                        raise
+                    part.replace(dest)
+                    return size
+            except (HttpError, DownloadSizeError):
+                part.unlink(missing_ok=True)
+                raise
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                last_exc = exc
+                part.unlink(missing_ok=True)
                 if attempt < self.max_retries:
                     delay = self._retry_delay(attempt)
                     log.warning(

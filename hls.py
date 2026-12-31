@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urljoin
 
+from errors import DownloadSizeError  # noqa: F401  (реэкспорт для обратной совместимости)
 from net import HttpClient
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,8 @@ class HlsSegment:
     key_uri: str | None = None
     key_iv: bytes | None = None
     map_uri: str | None = None
+    range_offset: int | None = None
+    range_length: int | None = None
 
 
 @dataclass(slots=True)
@@ -57,9 +60,11 @@ def parse_m3u8(text: str, base_url: str) -> HlsPlaylist:
     pending_key: str | None = None
     pending_iv: bytes | None = None
     pending_duration = 0.0
-    pending_byterange: tuple[int, int] | None = None
+    pending_byterange: tuple[int, int | None] | None = None
     map_uri: str | None = None
     variants: list[tuple[int, str]] = []
+    # конец последнего диапазона для каждого файла — для BYTERANGE без @offset
+    last_range_end: dict[str, int] = {}
 
     i = 0
     while i < len(lines):
@@ -90,15 +95,24 @@ def parse_m3u8(text: str, base_url: str) -> HlsPlaylist:
         elif line.startswith("#EXT-X-BYTERANGE"):
             m = re.match(r"#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?", line)
             if m:
-                pending_byterange = (int(m.group(1)), int(m.group(2) or 0))
+                length = int(m.group(1))
+                offset = int(m.group(2)) if m.group(2) is not None else None
+                pending_byterange = (length, offset)
         elif line.startswith("#EXTINF"):
             m = re.match(r"#EXTINF:([\d.]+)", line)
             if m:
                 pending_duration = float(m.group(1))
         elif not line.startswith("#"):
             url = urljoin(base_url, line)
+            range_offset: int | None = None
+            range_length: int | None = None
             if pending_byterange:
-                url = f"{url}#range={pending_byterange[0]}@{pending_byterange[1]}"
+                length, offset = pending_byterange
+                if offset is None:
+                    offset = last_range_end.get(url, 0)
+                range_offset = offset
+                range_length = length
+                last_range_end[url] = offset + length
                 pending_byterange = None
             pl.segments.append(
                 HlsSegment(
@@ -107,6 +121,8 @@ def parse_m3u8(text: str, base_url: str) -> HlsPlaylist:
                     key_uri=pending_key,
                     key_iv=pending_iv,
                     map_uri=map_uri,
+                    range_offset=range_offset,
+                    range_length=range_length,
                 )
             )
             pending_duration = 0.0
@@ -151,24 +167,17 @@ async def download_file(
     max_size: int | None = None,
     progress: callable | None = None,
 ) -> int:
-    """Скачивает один файл по прямой ссылке. Возвращает размер в байтах."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    _, body, _ = await http.request(
-        "GET", url, headers=headers or HLS_HEADERS, timeout=max(http.timeout, 120.0)
+    """Скачивает один файл по прямой ссылке (потоково, с лимитом). Возвращает размер."""
+    size = await http.download_to_file(
+        url,
+        dest,
+        headers=headers or HLS_HEADERS,
+        max_size=max_size,
+        timeout=max(http.timeout, 120.0),
     )
-    if max_size and len(body) > max_size:
-        raise DownloadSizeError(len(body), max_size)
-    dest.write_bytes(body)
     if progress:
-        progress(len(body), len(body))
-    return len(body)
-
-
-class DownloadSizeError(Exception):
-    def __init__(self, size: int, limit: int):
-        super().__init__(f"Размер {size} превышает лимит {limit}")
-        self.size = size
-        self.limit = limit
+        progress(size, size)
+    return size
 
 
 async def download_hls(
@@ -198,10 +207,16 @@ async def download_hls(
     async def fetch(idx: int, seg: HlsSegment) -> Path:
         async with sem:
             path = dest_dir / f"seg_{idx:05d}.bin"
-            body = await http.get_bytes(seg.url, headers=HLS_HEADERS, timeout=max(http.timeout, 120.0))
+            headers = dict(HLS_HEADERS)
+            if seg.range_length:
+                start = seg.range_offset or 0
+                headers["Range"] = f"bytes={start}-{start + seg.range_length - 1}"
+            body = await http.get_bytes(
+                seg.url, headers=headers, timeout=max(http.timeout, 120.0)
+            )
             if seg.key_uri:
                 iv = seg.key_iv or _seq_iv(idx)
-                body = _aes128_cbc_decrypt(key_cache[seg.key_uri], iv, body)
+                body = await _aes128_cbc_decrypt(key_cache[seg.key_uri], iv, body)
             path.write_bytes(body)
             return path
 
@@ -234,7 +249,7 @@ def _seq_iv(seq: int) -> bytes:
     return seq.to_bytes(16, "big")
 
 
-def _aes128_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
+async def _aes128_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
     """AES-128-CBC с PKCS7. Использует cryptography, openssl или ffmpeg — что найдётся."""
     if len(key) != 16:
         raise RuntimeError("Неверная длина ключа AES-128")
@@ -247,24 +262,20 @@ def _aes128_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
         return _unpad(out)
     except ImportError:
         pass
-    # 2) openssl
+    # 2) openssl — без блокировки event loop
     import shutil
-    import subprocess
-    import tempfile
 
     if shutil.which("openssl"):
-        with tempfile.TemporaryDirectory() as td:
-            inp = Path(td) / "in.bin"
-            inp.write_bytes(data)
-            res = subprocess.run(
-                [
-                    "openssl", "enc", "-d", "-aes-128-cbc", "-K", key.hex(), "-iv", iv.hex(),
-                    "-in", str(inp),
-                ],
-                capture_output=True, check=False,
-            )
-            if res.returncode == 0:
-                return _unpad(res.stdout)
+        proc = await asyncio.create_subprocess_exec(
+            "openssl", "enc", "-d", "-aes-128-cbc",
+            "-K", key.hex(), "-iv", iv.hex(),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate(input=data)
+        if proc.returncode == 0:
+            return _unpad(stdout)
     raise RuntimeError("Нет доступного AES-128 декриптора (установите cryptography или openssl)")
 
 

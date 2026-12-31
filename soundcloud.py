@@ -17,16 +17,13 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from config import Settings
 from errors import (
-    DRMProtectedError,
+    DownloadFailedError,
     DownloaderError,
-    GeoBlockedError,
     NotFoundError,
-    PrivateTrackError,
     RateLimitError,
 )
 from net import HttpClient, HttpError
@@ -159,10 +156,6 @@ class ClientIdPool:
                 continue
             for m in re.finditer(r'client_id\s*[:=]\s*"([0-9a-zA-Z]{32})"', script):
                 found.append(m.group(1))
-            if not found:
-                for m in re.finditer(r'"([0-9a-zA-Z]{32})"', script):
-                    # берём только если рядом есть слово client
-                    pass
         # убираем дубли, сохраняя порядок
         seen: set[str] = set()
         uniq = [x for x in found if not (x in seen or seen.add(x))]
@@ -256,14 +249,13 @@ class SoundCloud:
             if attempt:
                 # все id из предыдущего круга не подошли — заново ищем client_id на сайте
                 self.pool.reset_discovery()
+                tried.clear()
             ids = await self.pool.all_ids(self.http)
-            ids = [x for x in ids if x not in tried] or ids
-            if not ids:
+            fresh = [x for x in ids if x not in tried]
+            if not fresh:
                 break
 
-            for cid in ids:
-                if cid in tried:
-                    continue
+            for cid in fresh:
                 tried.add(cid)
                 try:
                     status, data = await self._api_get("resolve", cid, url=url)
@@ -280,8 +272,6 @@ class SoundCloud:
                     self.pool.mark_bad(cid)
                     continue
                 self._classify(status, data, url)
-            if len(tried) >= 8:
-                break
 
         if last_error:
             raise DownloaderError(f"Не удалось связаться с SoundCloud: {last_error}")
@@ -339,12 +329,13 @@ class SoundCloud:
         track.streams = streams
         if used_cid:
             track.raw["_client_id"] = used_cid
-        return any(not s.is_drm and not s.is_preview for s in track.streams)
+        return _has_playable(track.streams)
 
     async def build_track(self, data: dict[str, Any]) -> Track:
         """Собирает Track и (если нужно) подбирает client_id с незашифрованным потоком."""
         track = self.make_track(data)
-        if track.streams and all(s.is_drm for s in track.streams):
+        if not _has_playable(track.streams):
+            # потоков нет вовсе или только DRM/превью — ищем client_id с обычным потоком
             await self.refresh_streams(track)
         return track
 
@@ -364,7 +355,6 @@ class SoundCloud:
         ordered = [x for x in ordered if not (x in seen or seen.add(x))]
 
         best_drm: list[StreamCandidate] = []
-        best_any: list[StreamCandidate] = []
         fallback_cid: str | None = None
 
         # 1) пробуем потоки из уже полученного resolve-ответа (без лишних запросов)
@@ -552,6 +542,11 @@ class SoundCloud:
 
 class _InvalidClientId(Exception):
     """Внутренний сигнал: client_id не подходит."""
+
+
+def _has_playable(streams: list[StreamCandidate]) -> bool:
+    """Есть ли среди потоков хотя бы один пригодный (не DRM и не превью)."""
+    return any(not s.is_drm and not s.is_preview for s in streams)
 
 
 def _parse_transcodings(data: dict[str, Any]) -> list[StreamCandidate]:

@@ -38,5 +38,14 @@ class FileTooBigError(DownloaderError):
     """Файл больше лимита Telegram."""
 
 
+class DownloadSizeError(FileTooBigError):
+    """Скачиваемый файл превысил лимит размера (проверяется по ходу загрузки)."""
+
+    def __init__(self, size: int, limit: int):
+        super().__init__(f"Размер {size} превышает лимит {limit}")
+        self.size = size
+        self.limit = limit
+
+
 class DownloadFailedError(DownloaderError):
     """Не удалось скачать/сконвертировать."""

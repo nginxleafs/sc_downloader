@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import shutil
-import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,16 +17,14 @@ from errors import (
     DownloaderError,
     FileTooBigError,
     GeoBlockedError,
-    NotFoundError,
-    PrivateTrackError,
-    RateLimitError,
     TooLongError,
 )
 from hls import HLS_HEADERS, download_file, download_hls
 from models import DownloadedTrack
 from net import HttpClient
-from soundcloud import Playlist, SoundCloud, StreamCandidate, Track, extract_soundcloud_urls
+from soundcloud import SoundCloud, Track, extract_soundcloud_urls
 from sources import BROWSER_UA, SearchResult, SourceSearch
+from tags import tag_mp3
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +35,55 @@ class ResolvedRequest:
     tracks: list[Track]
     playlist_title: str | None = None
     playlist_artwork: str | None = None
+
+
+def _track_from_meta(meta: dict[str, Any]) -> Track | None:
+    """Лёгкий Track по метаданным из кеша (без сетевых запросов)."""
+    try:
+        track_id = int(meta["id"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return Track(
+        id=track_id,
+        title=meta.get("title") or "Без названия",
+        uploader=meta.get("artist") or meta.get("uploader") or "",
+        uploader_url="",
+        webpage_url=meta.get("webpage_url") or f"https://soundcloud.com/tracks/{track_id}",
+        duration=meta.get("duration"),
+        artwork_url=meta.get("artwork_url"),
+        genre=meta.get("genre"),
+        description=meta.get("description"),
+        secret_token=None,
+        track_authorization=None,
+        streamable=True,
+        policy=None,
+    )
+
+
+def _track_meta(track: Track) -> dict[str, Any]:
+    return {
+        "id": track.id,
+        "title": track.title,
+        "artist": track.uploader,
+        "duration": track.duration,
+        "artwork_url": track.artwork_url,
+        "genre": track.genre,
+        "description": track.description,
+        "webpage_url": track.webpage_url,
+    }
+
+
+def _downloaded_meta(downloaded: DownloadedTrack, track_id: int) -> dict[str, Any]:
+    return {
+        "id": track_id,
+        "title": downloaded.title,
+        "artist": downloaded.artist,
+        "duration": downloaded.duration,
+        "artwork_url": downloaded.artwork_url,
+        "genre": downloaded.genre,
+        "description": downloaded.description,
+        "webpage_url": downloaded.webpage_url,
+    }
 
 
 def _playlist_cover(playlist: dict[str, Any], tracks: list[Track]) -> str | None:
@@ -77,6 +122,8 @@ class Downloader:
         if self._sources is None:
             self._sources = SourceSearch(self.settings, self._http, self._soundcloud)
         self.settings.download_dir.mkdir(parents=True, exist_ok=True)
+        # лимит размера кеша применяем сразу при старте, а не после следующей записи
+        self.cache.prune()
 
     async def stop(self) -> None:
         if self._http is not None:
@@ -103,17 +150,73 @@ class Downloader:
 
     # ------------------------------------------------------------------ resolve
 
+    def _resolved_from_link(self, entry: dict[str, Any]) -> ResolvedRequest | None:
+        """Собирает ResolvedRequest по записи кеша ссылок, если все файлы ещё в кеше."""
+        tracks: list[Track] = []
+        for meta in entry.get("tracks") or []:
+            if not isinstance(meta, dict):
+                return None
+            track = _track_from_meta(meta)
+            if track is None or not self.cache.exists(key_for_sc_track(track.id)):
+                return None
+            tracks.append(track)
+        if not tracks:
+            return None
+        return ResolvedRequest(
+            tracks,
+            entry.get("playlist_title"),
+            playlist_artwork=entry.get("playlist_artwork"),
+        )
+
+    async def cached_resolve(self, text: str) -> ResolvedRequest | None:
+        """Быстрый путь: ссылка и все её треки уже есть в кеше — сеть не нужна."""
+        urls = extract_soundcloud_urls(text)
+        if not urls:
+            return None
+
+        def _check() -> ResolvedRequest | None:
+            entry = self.cache.get_link(urls[0])
+            if not entry:
+                return None
+            return self._resolved_from_link(entry)
+
+        try:
+            return await asyncio.to_thread(_check)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Кеш ссылки недоступен (%s): %s", urls[0], exc)
+            return None
+
     async def resolve(self, text: str) -> ResolvedRequest:
         urls = extract_soundcloud_urls(text)
         if not urls:
             raise DownloadFailedError("Не вижу ссылку на SoundCloud.")
+        url = urls[0]
+        fast = await self.cached_resolve(url)
+        if fast is not None:
+            log.info("Кеш: ссылка «%s» разобрана без запросов к SoundCloud", url)
+            return fast
+
         sc = self._sc()
-        data = await sc.resolve(urls[0])
+        data = await sc.resolve(url)
         kind = data.get("kind")
 
         if kind == "track":
+            try:
+                track_id = int(data.get("id") or 0)
+            except (TypeError, ValueError):
+                track_id = 0
+            # файл уже скачан — не дёргаем build_track/refresh_streams (перебор client_id)
+            if track_id:
+                cached = self.cache.get(key_for_sc_track(track_id))
+                if cached is not None:
+                    meta = _downloaded_meta(cached, track_id)
+                    self.cache.put_link(url, {"tracks": [meta]})
+                    track = _track_from_meta(meta)
+                    if track is not None:
+                        return ResolvedRequest([track])
             track = await sc.build_track(data)
             self._validate_track(track)
+            self.cache.put_link(url, {"tracks": [_track_meta(track)]})
             return ResolvedRequest([track])
 
         if kind in ("playlist", "playlist-with-tracks"):
@@ -129,9 +232,18 @@ class Downloader:
             if not tracks:
                 raise DownloadFailedError("В плейлисте нет доступных треков.")
             cover = _playlist_cover(playlist, tracks)
+            title = playlist.get("title") or "Плейлист"
+            self.cache.put_link(
+                url,
+                {
+                    "tracks": [_track_meta(t) for t in tracks],
+                    "playlist_title": title,
+                    "playlist_artwork": cover,
+                },
+            )
             return ResolvedRequest(
                 tracks,
-                playlist.get("title") or "Плейлист",
+                title,
                 playlist_artwork=cover,
             )
 
@@ -152,12 +264,14 @@ class Downloader:
 
     async def download_track(self, track: Track) -> DownloadedTrack:
         self._validate_track(track)
-        cached = self.cache.get(key_for_sc_track(track.id))
+        key = key_for_sc_track(track.id)
+        cached = self.cache.get(key)
         if cached is not None:
             return cached
         async with self._sem:
             result = await self._download_track_inner(track)
-        self.cache.put(key_for_sc_track(track.id), result)
+        result.cache_key = key
+        self.cache.put(key, result)
         return result
 
     async def _download_track_inner(self, track: Track) -> DownloadedTrack:
@@ -167,13 +281,14 @@ class Downloader:
         try:
             audio_path, used = await self._fetch_audio(sc, track, work_dir)
             mp3_path = await self._to_mp3(audio_path, work_dir, track)
+            await self._embed_tags(mp3_path, track)
+            # размер проверяем после вставки обложки/тегов — файл мог подрасти
             size = mp3_path.stat().st_size
             if size > self.settings.max_file_size:
                 raise FileTooBigError(
                     f"Файл {size / 1024 / 1024:.1f} МБ больше лимита "
                     f"{self.settings.max_file_size / 1024 / 1024:.0f} МБ."
                 )
-            await self._embed_tags(mp3_path, track)
             result = DownloadedTrack(
                 path=mp3_path,
                 title=track.title,
@@ -263,47 +378,27 @@ class Downloader:
         return out
 
     async def _embed_tags(self, path: Path, track: Track) -> None:
-        """Пишет ID3-теги и обложку через mutagen (без ffmpeg, если он не нужен)."""
+        """Пишет ID3-теги и обложку через mutagen (единый модуль tags)."""
+        await tag_mp3(
+            path,
+            title=track.title or "Unknown",
+            artist=track.uploader,
+            artwork_url=track.artwork_url,
+            genre=track.genre,
+            url=track.webpage_url,
+            http=self.http,
+        )
+
+    def release(self, downloaded: DownloadedTrack) -> None:
+        """Удаляет временную папку с результатом загрузки.
+
+        Файлы, лежащие в кеше, не трогаем — кеш чистится только через ``prune``/``purge``.
+        """
         try:
-            from mutagen.id3 import APIC, ID3, TIT2, TPE1, TALB, TCON, COMM, ID3NoHeaderError
-        except ImportError:
+            if downloaded.path.is_relative_to(self.cache.dir):
+                return
+        except Exception:  # noqa: BLE001
             return
-
-        def _write() -> None:
-            try:
-                tags = ID3(str(path))
-            except ID3NoHeaderError:
-                tags = ID3()
-            tags.delall("TIT2")
-            tags.delall("TPE1")
-            tags.delall("TCON")
-            tags.add(TIT2(encoding=3, text=track.title or "Unknown"))
-            if track.uploader:
-                tags.add(TPE1(encoding=3, text=track.uploader))
-            if track.genre:
-                tags.add(TCON(encoding=3, text=track.genre))
-            tags.add(COMM(encoding=3, lang="eng", desc="URL", text=track.webpage_url or ""))
-            if track.artwork_url:
-                try:
-                    import urllib.request
-
-                    with urllib.request.urlopen(track.artwork_url, timeout=10) as resp:
-                        img = resp.read()
-                    if img:
-                        mime = "image/png" if track.artwork_url.lower().endswith(".png") else "image/jpeg"
-                        tags.delall("APIC")
-                        tags.add(APIC(
-                            encoding=3, mime=mime, type=3, desc="Cover", data=img
-                        ))
-                except Exception:  # noqa: BLE001
-                    pass
-            tags.save(str(path))
-
-        await asyncio.to_thread(_write)
-
-    @staticmethod
-    def release(downloaded: DownloadedTrack) -> None:
-        """Удаляет временную папку с результатом загрузки."""
         shutil.rmtree(downloaded.path.parent, ignore_errors=True)
 
     # ------------------------------------------------------------------ внешние источники
@@ -325,12 +420,14 @@ class Downloader:
 
     async def download_external(self, result: SearchResult) -> DownloadedTrack:
         """Скачивает результат поиска через внешний источник (yt-dlp → mp3)."""
-        cached = self.cache.get(key_for_url(result.url))
+        key = key_for_url(result.url)
+        cached = self.cache.get(key)
         if cached is not None:
             return cached
         async with self._sem:
             downloaded = await self._src().download(result)
-        self.cache.put(key_for_url(result.url), downloaded)
+        downloaded.cache_key = key
+        self.cache.put(key, downloaded)
         return downloaded
 
     async def download_track_or_alternative(self, track: Track) -> DownloadedTrack:
@@ -353,12 +450,12 @@ class Downloader:
                 )
                 if alt is not None:
                     self.apply_source_metadata(alt, track)
+                    alt.cache_key = alt_key
                     self.cache.put(alt_key, alt)
                     return alt
             raise
 
-    @staticmethod
-    def apply_source_metadata(downloaded: DownloadedTrack, track: Track) -> None:
+    def apply_source_metadata(self, downloaded: DownloadedTrack, track: Track) -> None:
         """Заменяет «мусорные» метаданные внешней альтернативы (название канала YouTube)
         на чистые поля трека SoundCloud: название, исполнитель, обложка."""
         if track.title and track.title != "Без названия":
@@ -369,6 +466,9 @@ class Downloader:
             downloaded.artwork_url = track.artwork_url
         if track.duration:
             downloaded.duration = track.duration
+        # файл из кеша уже с тегами — не трогаем общий файл кеша
+        if downloaded.path.is_relative_to(self.cache.dir):
+            return
         # перезаписываем ID3-теги файла (yt-dlp проставил туда канал YouTube)
         try:
             from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TPE1
@@ -443,6 +543,8 @@ def _looks_like_mp3(path: Path) -> bool:
     try:
         with path.open("rb") as fh:
             head = fh.read(3)
-        return head[:3] == b"ID3" or (head[0] == 0xFF and (head[1] & 0xE0) == 0xE0)
     except OSError:
         return False
+    if len(head) >= 3 and head[:3] == b"ID3":
+        return True
+    return len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0

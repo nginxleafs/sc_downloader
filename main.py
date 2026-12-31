@@ -16,7 +16,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, ErrorEvent
 
 from config import Settings, load_dotenv
 
@@ -66,6 +66,32 @@ async def main() -> int:
     )
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
+
+    @dp.errors()
+    async def _on_error(event: ErrorEvent) -> bool:
+        exc = event.exception
+        log.error(
+            "Необработанная ошибка: %s",
+            exc,
+            exc_info=(type(exc), exc, exc.__traceback__) if exc is not None else None,
+        )
+        update = event.update
+        user_text = "❌ Внутренняя ошибка. Попробуйте позже."
+        # снимаем «зависшее» сообщение и отвечаем пользователю, если возможно
+        try:
+            if update.message is not None:
+                await update.message.answer(user_text)
+            elif update.callback_query is not None:
+                cb = update.callback_query
+                if cb.message is not None:
+                    try:
+                        await cb.message.edit_text(user_text)
+                    except Exception:  # noqa: BLE001
+                        pass
+                await cb.answer("❌ Внутренняя ошибка", show_alert=False)
+        except Exception as notify_exc:  # noqa: BLE001
+            log.debug("Не удалось сообщить пользователю об ошибке: %s", notify_exc)
+        return True
 
     downloader = Downloader(settings)
 
