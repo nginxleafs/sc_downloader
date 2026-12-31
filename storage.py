@@ -19,7 +19,7 @@ def load_user_settings() -> dict[int, dict]:
             data = json.load(f)
             return {int(k): v for k, v in data.items()}
     except (OSError, ValueError) as e:
-        log.error("Ошибка загрузки user_settings: %s", e)
+        log.error("Failed to load user_settings: %s", e)
         return {}
 
 def save_user_settings(settings: dict[int, dict]) -> None:
@@ -28,7 +28,7 @@ def save_user_settings(settings: dict[int, dict]) -> None:
         with open(USER_SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(settings, f, ensure_ascii=False, indent=4)
     except OSError as e:
-        log.error("Ошибка сохранения user_settings: %s", e)
+        log.error("Failed to save user_settings: %s", e)
 
 
 def get_user_language(user_id: int, default: str) -> str:

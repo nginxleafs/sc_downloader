@@ -105,4 +105,4 @@ async def tag_mp3(
             image=image,
         )
     except Exception as exc:  # noqa: BLE001
-        log.debug("Не удалось записать теги в %s: %s", path, exc)
+        log.debug("Failed to write tags to %s: %s", path, exc)

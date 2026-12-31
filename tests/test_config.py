@@ -55,7 +55,7 @@ def test_defaults():
     assert s.use_cache is True
     assert s.allowed_user_ids == frozenset()
     assert s.user_cooldown == 3.0
-    assert "BOT_TOKEN не задан" in " ".join(s.problems())
+    assert "BOT_TOKEN is not set" in " ".join(s.problems())
 
 
 def test_env_overrides(monkeypatch):

@@ -135,15 +135,15 @@ class Settings:
         issues: list[str] = []
         if not self.bot_token:
             issues.append(
-                "BOT_TOKEN не задан. Откройте .env и впишите BOT_TOKEN=<токен от @BotFather>."
+                "BOT_TOKEN is not set. Open .env and put BOT_TOKEN=<token from @BotFather>."
             )
         if not self.ffmpeg:
             issues.append(
-                "ffmpeg не найден. Установите ffmpeg (или укажите FFMPEG_PATH в .env) — "
-                "без него нельзя собрать mp3."
+                "ffmpeg not found. Install ffmpeg (or set FFMPEG_PATH in .env) — "
+                "without it mp3 files cannot be built."
             )
         if self.ytdlp_cookies and not Path(self.ytdlp_cookies).is_file():
             issues.append(
-                f"YTDLP_COOKIES указывает на несуществующий файл: {self.ytdlp_cookies}"
+                f"YTDLP_COOKIES points to a missing file: {self.ytdlp_cookies}"
             )
         return issues

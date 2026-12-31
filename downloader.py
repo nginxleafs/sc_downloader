@@ -184,7 +184,7 @@ class Downloader:
         try:
             return await asyncio.to_thread(_check)
         except Exception as exc:  # noqa: BLE001
-            log.debug("Кеш ссылки недоступен (%s): %s", urls[0], exc)
+            log.debug("Link cache unavailable (%s): %s", urls[0], exc)
             return None
 
     async def resolve(self, text: str) -> ResolvedRequest:
@@ -194,7 +194,7 @@ class Downloader:
         url = urls[0]
         fast = await self.cached_resolve(url)
         if fast is not None:
-            log.info("Кеш: ссылка «%s» разобрана без запросов к SoundCloud", url)
+            log.info("Cache: link '%s' resolved without SoundCloud requests", url)
             return fast
 
         sc = self._sc()
@@ -229,7 +229,7 @@ class Downloader:
                     # без сетевых запросов: потоки разбираются лениво при скачивании
                     tracks.append(sc.make_track(raw))
                 except (KeyError, TypeError, ValueError) as exc:
-                    log.info("Трек из плейлиста пропущен: %s", exc)
+                    log.info("Playlist track skipped: %s", exc)
             if not tracks:
                 raise DownloadFailedError("err_empty_playlist")
             cover = _playlist_cover(playlist, tracks)
@@ -341,7 +341,7 @@ class Downloader:
                     )
                     return raw, f"hls/{stream.preset}"
             except Exception as exc:  # noqa: BLE001
-                log.warning("Поток %s не скачался: %s", stream.preset, exc)
+                log.warning("Stream %s failed to download: %s", stream.preset, exc)
                 errors.append(f"{stream.preset}: {exc}")
 
         raise DownloadFailedError(
@@ -456,7 +456,7 @@ class Downloader:
         except (TooLongError, FileTooBigError):
             raise
         except DownloaderError as exc:
-            log.info("Трек %s недоступен напрямую (%s), ищу альтернативу", track.id, exc)
+            log.info("Track %s not directly available (%s), searching for an alternative", track.id, exc)
             # кеш по «альтернативному» ключу: id-шник трека SoundCloud, даже если
             # файл пришёл с YouTube
             alt_key = key_for_sc_track(track.id)
@@ -505,7 +505,7 @@ class Downloader:
                 tags.add(TPE1(encoding=3, text=downloaded.artist))
             tags.save(str(downloaded.path))
         except Exception as exc:  # noqa: BLE001
-            log.debug("Не удалось перезаписать ID3-теги для %s: %s", downloaded.path, exc)
+            log.debug("Failed to rewrite ID3 tags for %s: %s", downloaded.path, exc)
 
     async def fetch_bytes(self, url: str, timeout: float = 20.0) -> bytes:
         """Скачивает небольшой файл (например, обложку) обычным HTTP-запросом."""
@@ -536,10 +536,10 @@ class Downloader:
                 downloaded = await self.download_external(cand)
                 return downloaded, candidates
             except DownloaderError as exc:
-                log.info("Кандидат %s (%s) не скачался: %s", cand.url, cand.source, exc)
+                log.info("Candidate %s (%s) failed to download: %s", cand.url, cand.source, exc)
                 continue
             except Exception as exc:  # noqa: BLE001
-                log.warning("Кандидат %s упал: %s", cand.url, exc)
+                log.warning("Candidate %s crashed: %s", cand.url, exc)
                 continue
         return None, candidates
 

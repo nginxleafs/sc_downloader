@@ -231,7 +231,7 @@ async def _do_search(message: Message, query: str, downloader: Downloader, lang:
     try:
         results = await downloader.search(query, limit=8)
     except Exception as exc:  # noqa: BLE001
-        log.exception("Ошибка поиска: %s", exc)
+        log.exception("Search error: %s", exc)
         await _edit(status, t("search_failed", lang))
         return
 
@@ -295,7 +295,7 @@ async def cb_pick(cb: CallbackQuery, downloader: Downloader, lang: str) -> None:
         )
         return
     except Exception as exc:  # noqa: BLE001
-        log.exception("Ошибка скачивания выбранного результата: %s", exc)
+        log.exception("Error downloading the selected result: %s", exc)
         await _edit(status, t("pick_failed", lang))
         return
     try:
@@ -348,7 +348,7 @@ async def _handle_catalog(message: Message, text: str, downloader: Downloader, l
         await _edit(status_msg, t("error_prefix", lang, reason=error_text(exc, lang)))
         return
     except Exception as exc:  # noqa: BLE001
-        log.exception("Ошибка разбора ссылки каталога: %s", exc)
+        log.exception("Error parsing catalog link: %s", exc)
         await _edit(status_msg, t("resolve_failed", lang))
         return
     title = collection.title or t("playlist_default_title", lang)
@@ -371,7 +371,7 @@ async def _handle_urls(message: Message, url: str, downloader: Downloader, lang:
             await _edit(status_msg, t("error_prefix", lang, reason=error_text(exc, lang)))
             return
         except Exception as exc:  # noqa: BLE001
-            log.exception("Ошибка разбора ссылки: %s", exc)
+            log.exception("Error parsing link: %s", exc)
             await _edit(status_msg, t("resolve_failed", lang))
             return
 
@@ -410,7 +410,7 @@ async def _send_single(
         await _edit(status_msg, t("error_prefix", lang, reason=error_text(exc, lang)))
         return
     except Exception as exc:  # noqa: BLE001
-        log.exception("Ошибка загрузки: %s", exc)
+        log.exception("Download error: %s", exc)
         await _edit(status_msg, t("download_failed", lang))
         return
 
@@ -441,7 +441,7 @@ async def _drm_fallback(
             query, expected_duration=track.duration
         )
     except Exception as exc:  # noqa: BLE001
-        log.exception("Ошибка альтернативного поиска: %s", exc)
+        log.exception("Alternative search error: %s", exc)
         await _edit(status_msg, t("alt_search_failed", lang, reason=_esc(reason)))
         return
 
@@ -472,6 +472,7 @@ async def _drm_fallback(
 
 
 ALBUM_MAX_ITEMS = 10          # лимит Telegram: 2..10 элементов в альбоме
+PLAYLIST_TRACK_TIMEOUT = 90.0  # сек: сколько ждём один трек плейлиста (включая поиск замены)
 ALBUM_MAX_BYTES = 45 * 1024 * 1024  # запас от фактического лимита ~50 МБ на альбом
 THUMB_MAX_SIDE = 320          # требования Telegram к thumbnail: JPEG, <=200kB, <=320px
 THUMB_MAX_AGE_DAYS = 7.0
@@ -559,7 +560,7 @@ async def _make_thumbnail(downloader: Downloader, url: str | None) -> Path | Non
         cached.unlink(missing_ok=True)
     except Exception as exc:  # noqa: BLE001
         cached.unlink(missing_ok=True)
-        log.debug("Миниатюра не сделана (%s): %s", url[:60], exc)
+        log.debug("Thumbnail not created (%s): %s", url[:60], exc)
     finally:
         src.unlink(missing_ok=True)
     return None
@@ -624,7 +625,7 @@ async def _send_albums(
                 await _deliver(message, d, thumb, downloader=downloader, lang=lang)
                 count = 1
             except Exception as exc:  # noqa: BLE001
-                log.warning("Не удалось отправить %s: %s", d.title, exc)
+                log.warning("Failed to send %s: %s", d.title, exc)
         else:
             media = [_album_item(d, thumb) for d, thumb in batch]
             try:
@@ -633,13 +634,13 @@ async def _send_albums(
                     _remember_file_id(downloader, d, msg)
                 count = len(batch)
             except Exception as exc:  # noqa: BLE001
-                log.warning("Альбом не отправился (%s), отправляю по одному", exc)
+                log.warning("Album not sent (%s), sending one by one", exc)
                 for d, thumb in batch:
                     try:
                         await _deliver(message, d, thumb, downloader=downloader, lang=lang)
                         count += 1
                     except Exception as exc2:  # noqa: BLE001
-                        log.warning("Не удалось отправить %s: %s", d.title, exc2)
+                        log.warning("Failed to send %s: %s", d.title, exc2)
                     await asyncio.sleep(0.3)
         sent += count
         batch = []
@@ -696,30 +697,67 @@ async def _send_playlist(
     failed: list[str] = []
     done = 0
     last_edit = 0.0
+    flush_task: asyncio.Task | None = None
+
+    async def repost_progress() -> None:
+        """Пересоздаёт индикатор внизу чата: после отправки альбома старый уже выше альбома."""
+        nonlocal status
+        if status is None:
+            return
+        cancel_flush()
+        await _delete(status)
+        try:
+            status = await message.answer(
+                _progress_text(title, done, total, lang),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception:  # noqa: BLE001
+            status = None
 
     async def progress(force: bool = False) -> None:
-        nonlocal last_edit
+        """Обновляет счётчик. Если обновление попало в паузу троттлинга, ставим отложенное —
+        иначе последнее значение (например 67/67) потерялось бы."""
+        nonlocal last_edit, flush_task
         if status is None:
             return
         now = time.monotonic()
-        if not force and now - last_edit < 2.5:
+        wait = 2.5 - (now - last_edit)
+        if not force and wait > 0:
+            if flush_task is None or flush_task.done():
+                flush_task = asyncio.create_task(_flush_later(wait))
             return
         last_edit = now
         await _edit(status, _progress_text(title, done, total, lang))
+
+    async def _flush_later(delay: float) -> None:
+        await asyncio.sleep(delay)
+        await progress(force=True)
+
+    def cancel_flush() -> None:
+        if flush_task is not None and not flush_task.done():
+            flush_task.cancel()
 
     async def download_chunk(chunk: list) -> list[DownloadedTrack | None]:
         async def worker(track):
             nonlocal done
             try:
                 if isinstance(track, CatalogTrack):
-                    return await downloader.download_catalog_track(track)
-                return await downloader.download_track_or_alternative(track)
+                    coro = downloader.download_catalog_track(track)
+                else:
+                    coro = downloader.download_track_or_alternative(track)
+                # один «зависший» трек не должен держать весь альбом
+                return await asyncio.wait_for(coro, timeout=PLAYLIST_TRACK_TIMEOUT)
+            except asyncio.TimeoutError:
+                log.warning("Playlist: '%s' timed out after %.0f s", track.title, PLAYLIST_TRACK_TIMEOUT)
             except DownloaderError as exc:
-                log.info("Плейлист: «%s» пропущен: %s", track.title, exc)
+                log.info("Playlist: '%s' skipped: %s", track.title, exc)
             except Exception as exc:  # noqa: BLE001
-                log.warning("Плейлист: «%s» упал: %s", track.title, exc)
+                log.warning("Playlist: '%s' crashed: %s", track.title, exc)
             finally:
                 done += 1
+                # счётчик в статус-баре растёт по мере скачивания (обновление троттлится в progress)
+                await progress()
             return None
 
         return await asyncio.gather(*(worker(t) for t in chunk))
@@ -760,7 +798,8 @@ async def _send_playlist(
                 for d in results:
                     if d is not None:
                         downloader.release(d)
-            await progress()
+            # индикатор — последним сообщением в чате, чтобы его было видно в длинном плейлисте
+            await repost_progress()
     finally:
         if next_task is not None and not next_task.done():
             next_task.cancel()
@@ -770,6 +809,7 @@ async def _send_playlist(
                 pass
 
     # индикатор больше не нужен: убираем его; итог пишем только если что-то не отправилось
+    cancel_flush()
     await _delete(status)
     if failed:
         short = ", ".join(failed[:5]) + ("…" if len(failed) > 5 else "")
@@ -812,7 +852,7 @@ async def _deliver(
         except TelegramAPIError as exc:
             if not _is_file_id_error(exc):
                 raise
-            log.warning("file_id не подошёл (%s), отправляю файлом заново", exc)
+            log.warning("file_id rejected (%s), re-sending the file", exc)
         else:
             _remember_file_id(downloader, downloaded, sent)
             return sent

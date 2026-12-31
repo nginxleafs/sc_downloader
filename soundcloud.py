@@ -126,7 +126,7 @@ class ClientIdPool:
                 json.dumps({"client_ids": ids, "updated_at": int(time.time())}), encoding="utf-8"
             )
         except OSError as exc:
-            log.debug("Не удалось сохранить кеш client_id: %s", exc)
+            log.debug("Failed to save client_id cache: %s", exc)
 
     # ---------- поиск ----------
 
@@ -136,7 +136,7 @@ class ClientIdPool:
         try:
             status, html = await http.get_text(WEB_BASE)
         except Exception as exc:  # noqa: BLE001
-            log.warning("Не удалось открыть главную SoundCloud: %s", exc)
+            log.warning("Failed to open the SoundCloud homepage: %s", exc)
             return found
 
         # 1) иногда client_id лежит прямо в HTML
@@ -160,7 +160,7 @@ class ClientIdPool:
         seen: set[str] = set()
         uniq = [x for x in found if not (x in seen or seen.add(x))]
         if uniq:
-            log.info("Найдено client_id из сайта: %d", len(uniq))
+            log.info("Found client_id on the site: %d", len(uniq))
         return uniq
 
     async def _candidates(self, http: HttpClient) -> list[str]:
@@ -261,14 +261,14 @@ class SoundCloud:
                     status, data = await self._api_get("resolve", cid, url=url)
                 except HttpError as exc:
                     last_error = exc
-                    log.debug("resolve сетевой сбой (%s): %s", cid[:6], exc)
+                    log.debug("resolve network failure (%s): %s", cid[:6], exc)
                     continue
                 if status == 200 and isinstance(data, dict):
                     self.pool.mark_good(cid)
                     data["_client_id"] = cid
                     return data
                 if status in (401, 403):
-                    log.info("client_id %s… отклонён (%s), пробуем следующий", cid[:8], status)
+                    log.info("client_id %s… rejected (%s), trying the next one", cid[:8], status)
                     self.pool.mark_bad(cid)
                     continue
                 self._classify(status, data, url)
@@ -276,8 +276,8 @@ class SoundCloud:
         if last_error:
             raise DownloaderError("err_sc_connect", details=last_error)
         raise ClientIdError(
-            "SoundCloud не принимает ни один из доступных client_id. "
-            "Укажите актуальный SC_CLIENT_ID в .env (32 символа)."
+            "SoundCloud rejected every available client_id. "
+            "Set a current SC_CLIENT_ID in .env (32 characters)."
         )
 
     # ---------- треки ----------
@@ -378,7 +378,7 @@ class SoundCloud:
             except HttpError:
                 continue
             if status in (401, 403):
-                log.debug("client_id %s… отклонён при запросе трека", cid[:8])
+                log.debug("client_id %s… rejected on a track request", cid[:8])
                 self.pool.mark_bad(cid)
                 continue
             if status != 200 or not isinstance(fresh, dict):
@@ -388,7 +388,7 @@ class SoundCloud:
             if any(not s.is_drm for s in candidates):
                 # нашли client_id, который отдаёт незашифрованный поток
                 log.info(
-                    "Трек %s: client_id %s… отдаёт незашифрованный поток",
+                    "Track %s: client_id %s… serves an unencrypted stream",
                     track_id, cid[:8],
                 )
                 data["_stream_client_id"] = cid
@@ -518,7 +518,7 @@ class SoundCloud:
                 try:
                     status, data = await self._api_get("tracks", cid, ids=",".join(chunk))
                 except HttpError as exc:
-                    log.debug("hydrate: сетевой сбой (%s): %s", cid[:8], exc)
+                    log.debug("hydrate: network failure (%s): %s", cid[:8], exc)
                     continue
                 if status == 200 and isinstance(data, list):
                     self.pool.mark_good(cid)
@@ -533,10 +533,10 @@ class SoundCloud:
                     continue
                 break
             if not loaded:
-                log.info("hydrate: не удалось догрузить пачку из %d треков", len(chunk))
+                log.info("hydrate: failed to load a batch of %d tracks", len(chunk))
 
         if full:
-            log.info("Плейлист: догружено %d из %d треков-заглушек", len(full), len(stubs))
+            log.info("Playlist: loaded %d of %d placeholder tracks", len(full), len(stubs))
         return [full.get(str(t.get("id")), t) if isinstance(t, dict) else t for t in tracks]
 
 

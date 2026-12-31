@@ -50,7 +50,7 @@ async def fetch_playlist(http: HttpClient, url: str, depth: int = 0) -> HlsPlayl
             try:
                 return await fetch_playlist(http, variant, depth + 1)
             except Exception as exc:  # noqa: BLE001
-                log.warning("Вариант HLS не открылся (%s): %s", variant[:80], exc)
+                log.warning("HLS variant failed to open (%s): %s", variant[:80], exc)
     return pl
 
 

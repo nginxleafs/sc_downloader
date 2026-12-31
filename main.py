@@ -71,7 +71,7 @@ async def main() -> int:
     if problems:
         for p in problems:
             log.error("⚠️  %s", p)
-        log.error("Исправьте .env и запустите снова.")
+        log.error("Fix .env and start again.")
         return 2
 
     from handlers import router
@@ -88,7 +88,7 @@ async def main() -> int:
     async def _on_error(event: ErrorEvent) -> bool:
         exc = event.exception
         log.error(
-            "Необработанная ошибка: %s",
+            "Unhandled error: %s",
             exc,
             exc_info=(type(exc), exc, exc.__traceback__) if exc is not None else None,
         )
@@ -110,7 +110,7 @@ async def main() -> int:
                         pass
                 await cb.answer(t("internal_error_alert", lang), show_alert=False)
         except Exception as notify_exc:  # noqa: BLE001
-            log.debug("Не удалось сообщить пользователю об ошибке: %s", notify_exc)
+            log.debug("Could not notify the user about the error: %s", notify_exc)
         return True
 
     downloader = Downloader(settings)
@@ -122,11 +122,11 @@ async def main() -> int:
     await downloader.start()
     try:
         me = await bot.get_me()
-        log.info("Бот запущен: @%s", me.username or me.id)
+        log.info("Bot started: @%s", me.username or me.id)
         try:
             await _set_commands(bot)
         except Exception as exc:  # noqa: BLE001
-            log.debug("Не удалось установить команды: %s", exc)
+            log.debug("Could not set bot commands: %s", exc)
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         await downloader.stop()
@@ -138,4 +138,4 @@ if __name__ == "__main__":
     try:
         raise SystemExit(asyncio.run(main()))
     except KeyboardInterrupt:
-        print("\nОстановлено.")
+        print("\nStopped.")

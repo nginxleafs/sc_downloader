@@ -124,7 +124,7 @@ class HttpClient:
                     if resp.status in statuses and attempt < self.max_retries:
                         delay = self._retry_delay(attempt, resp)
                         log.warning(
-                            "HTTP %s %s -> %s, повтор через %.1fс (%d/%d)",
+                            "HTTP %s %s -> %s, retrying in %.1fs (%d/%d)",
                             method, url.split("?")[0][-80:], resp.status, delay,
                             attempt + 1, self.max_retries,
                         )
@@ -140,7 +140,7 @@ class HttpClient:
                 if attempt < self.max_retries:
                     delay = self._retry_delay(attempt)
                     log.warning(
-                        "Сетевая ошибка %s (%s), повтор через %.1fс (%d/%d)",
+                        "Network error %s (%s), retrying in %.1fs (%d/%d)",
                         url.split("?")[0][-80:], exc.__class__.__name__, delay,
                         attempt + 1, self.max_retries,
                     )
@@ -190,7 +190,7 @@ class HttpClient:
                     if resp.status in statuses and attempt < self.max_retries:
                         delay = self._retry_delay(attempt, resp)
                         log.warning(
-                            "HTTP %s %s -> %s, повтор через %.1fс (%d/%d)",
+                            "HTTP %s %s -> %s, retrying in %.1fs (%d/%d)",
                             url.split("?")[0][-80:], resp.status, delay,
                             attempt + 1, self.max_retries,
                         )
@@ -227,7 +227,7 @@ class HttpClient:
                 if attempt < self.max_retries:
                     delay = self._retry_delay(attempt)
                     log.warning(
-                        "Сетевая ошибка %s (%s), повтор через %.1fс (%d/%d)",
+                        "Network error %s (%s), retrying in %.1fs (%d/%d)",
                         url.split("?")[0][-80:], exc.__class__.__name__, delay,
                         attempt + 1, self.max_retries,
                     )

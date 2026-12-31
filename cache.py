@@ -77,7 +77,7 @@ class TrackCache:
         except (OSError, ValueError):
             return None
 
-        log.info("Кеш: «%s» уже скачан, отдаю из кеша", meta.get("title", key))
+        log.info("Cache: '%s' already downloaded, serving from cache", meta.get("title", key))
         return DownloadedTrack(
             path=mp3,
             title=meta.get("title") or "Без названия",
@@ -127,7 +127,7 @@ class TrackCache:
                 },
             )
         except OSError as exc:
-            log.debug("Кеш: не удалось сохранить %s: %s", mp3, exc)
+            log.debug("Cache: failed to save %s: %s", mp3, exc)
             return
         self.prune()
 
@@ -143,7 +143,7 @@ class TrackCache:
         try:
             self._write_meta(meta_path, meta)
         except OSError as exc:
-            log.debug("Кеш: не удалось сохранить file_id для %s: %s", key, exc)
+            log.debug("Cache: failed to save file_id for %s: %s", key, exc)
 
     def _read_meta(self, key: str) -> dict[str, Any] | None:
         _, meta_path = self._paths(key)
@@ -210,7 +210,7 @@ class TrackCache:
         try:
             self._write_meta(self._link_path(url), data)
         except OSError as exc:
-            log.debug("Кеш: не удалось сохранить ссылку %s: %s", url, exc)
+            log.debug("Cache: failed to save link %s: %s", url, exc)
 
     def purge(self) -> int:
         """Удаляет весь кеш. Возвращает число удалённых файлов."""

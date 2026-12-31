@@ -217,10 +217,10 @@ class SourceSearch:
             try:
                 return await asyncio.wait_for(coro, timeout=timeout)
             except asyncio.TimeoutError:
-                log.debug("Поиск: источник не ответил за %.0f с", timeout)
+                log.debug("Search: source did not respond within %.0f s", timeout)
                 return []
             except Exception as exc:  # noqa: BLE001
-                log.debug("Поиск: источник упал: %s", exc)
+                log.debug("Search: source failed: %s", exc)
                 return []
 
         raw_lists = await asyncio.gather(*(_run(c, t) for c, t in searchers))
@@ -229,7 +229,7 @@ class SourceSearch:
         seen: set[str] = set()
         for chunk in raw_lists:
             if isinstance(chunk, Exception):
-                log.debug("Поиск: источник упал: %s", chunk)
+                log.debug("Search: source failed: %s", chunk)
                 continue
             for r in chunk:
                 if r.url in seen:
@@ -462,7 +462,7 @@ class SourceSearch:
             if token:
                 self._sp_token = token
                 self._sp_token_exp = float(exp or (now_ms + 1800_000))
-                log.info("Spotify: получен anonymous-токен (живёт %d с)", int((self._sp_token_exp - now_ms) / 1000))
+                log.info("Spotify: anonymous token received (valid for %d s)", int((self._sp_token_exp - now_ms) / 1000))
             return self._sp_token
 
     async def _search_spotify(self, query: str) -> list[SearchResult]:
@@ -676,7 +676,7 @@ class SourceSearch:
                 query, expected_duration=result.duration, limit=8, only_downloadable=True
             )
         except Exception as exc:  # noqa: BLE001
-            log.debug("Каталог → поиск полной версии: %s", exc)
+            log.debug("Catalog → searching full version: %s", exc)
             candidates = []
 
         for cand in candidates:
@@ -687,10 +687,10 @@ class SourceSearch:
             try:
                 track = await self.download(cand)
             except DownloaderError as exc:
-                log.info("Каталог %s: кандидат %s не скачался: %s", result.source, cand.url, exc)
+                log.info("Catalog %s: candidate %s failed to download: %s", result.source, cand.url, exc)
                 continue
             except Exception as exc:  # noqa: BLE001
-                log.warning("Каталог %s: кандидат %s упал: %s", result.source, cand.url, exc)
+                log.warning("Catalog %s: candidate %s crashed: %s", result.source, cand.url, exc)
                 continue
             track.title = track.title or result.title
             # пользователь выбрал Spotify/Deezer — источником показываем его,
