@@ -233,10 +233,10 @@ class SoundCloud:
             body = json.dumps(data, ensure_ascii=False) if data is not None else ""
             raise _InvalidClientId(body)
         if status == 404:
-            raise NotFoundError("Трек не найден — возможно, он удалён или ссылка неверна.")
+            raise NotFoundError("err_not_found")
         if status == 429:
-            raise RateLimitError("SoundCloud временно ограничил запросы. Попробуйте через минуту.")
-        raise DownloaderError(f"SoundCloud вернул ошибку {status}.")
+            raise RateLimitError("err_rate_limit")
+        raise DownloaderError("err_sc_http", status=status)
 
     # ---------- resolve ----------
 
@@ -274,7 +274,7 @@ class SoundCloud:
                 self._classify(status, data, url)
 
         if last_error:
-            raise DownloaderError(f"Не удалось связаться с SoundCloud: {last_error}")
+            raise DownloaderError("err_sc_connect", details=last_error)
         raise ClientIdError(
             "SoundCloud не принимает ни один из доступных client_id. "
             "Укажите актуальный SC_CLIENT_ID в .env (32 символа)."
@@ -442,12 +442,12 @@ class SoundCloud:
                 self.pool.mark_bad(alt)
 
         if status in (401, 403):
-            raise DownloaderError("SoundCloud отклонил запрос ссылки на поток (доступ ограничен).")
+            raise DownloaderError("err_stream_rejected")
         if status == 404:
-            raise DownloadFailedError("Поток больше недоступен — попробуйте ещё раз.")
+            raise DownloadFailedError("err_stream_gone")
         if status == 429:
-            raise RateLimitError("SoundCloud временно ограничил запросы. Попробуйте через минуту.")
-        raise DownloaderError("SoundCloud не выдал ссылку на поток.")
+            raise RateLimitError("err_rate_limit")
+        raise DownloaderError("err_no_stream_url")
     # ---------- поиск ----------
 
     async def search_tracks(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
@@ -470,7 +470,7 @@ class SoundCloud:
                 continue
             break
         if last_error:
-            raise DownloaderError(f"Поиск SoundCloud недоступен: {last_error}")
+            raise DownloaderError("err_sc_search", details=last_error)
         return []
 
     # ---------- плейлисты ----------

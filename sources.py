@@ -703,7 +703,7 @@ class SourceSearch:
         preview_url = await self._catalog_preview_url(result)
         if not preview_url:
             raise DownloaderError(
-                f"{result.label}: полная версия не найдена, а превью недоступно."
+                "err_catalog_no_preview", label=result.label
             )
         work_dir = self.settings.download_dir / f"prev-{uuid.uuid4().hex[:10]}"
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -720,7 +720,7 @@ class SourceSearch:
             )
             size = mp3.stat().st_size
             if size > self.settings.max_file_size:
-                raise FileTooBigError("Превью больше лимита файла.")
+                raise FileTooBigError("err_preview_too_big")
             return DownloadedTrack(
                 path=mp3,
                 title=result.title,
@@ -778,10 +778,7 @@ class SourceSearch:
             )
             size = mp3.stat().st_size
             if size > self.settings.max_file_size:
-                raise FileTooBigError(
-                    f"Файл {size / 1024 / 1024:.1f} МБ больше лимита "
-                    f"{self.settings.max_file_size / 1024 / 1024:.0f} МБ."
-                )
+                raise FileTooBigError("err_file_too_big", size=f"{size / 1024 / 1024:.1f}", limit=f"{self.settings.max_file_size / 1024 / 1024:.0f}")
             return DownloadedTrack(
                 path=mp3,
                 title=result.title,
@@ -805,14 +802,11 @@ class SourceSearch:
                 info = await asyncio.to_thread(self._ytdlp_download, result.url, work_dir)
             mp3s = sorted(work_dir.glob("*.mp3"), key=lambda p: p.stat().st_size, reverse=True)
             if not mp3s:
-                raise DownloaderError(f"{result.label}: не удалось получить mp3.")
+                raise DownloaderError("err_no_mp3", label=result.label)
             path = mp3s[0]
             size = path.stat().st_size
             if size > self.settings.max_file_size:
-                raise FileTooBigError(
-                    f"Файл {size / 1024 / 1024:.1f} МБ больше лимита "
-                    f"{self.settings.max_file_size / 1024 / 1024:.0f} МБ."
-                )
+                raise FileTooBigError("err_file_too_big", size=f"{size / 1024 / 1024:.1f}", limit=f"{self.settings.max_file_size / 1024 / 1024:.0f}")
             duration = _to_float(info.get("duration")) or result.duration
             title = info.get("title") or result.title
             artist = (
@@ -845,7 +839,7 @@ class SourceSearch:
         try:
             track = await self.sc.build_track(raw)
             if not any(not s.is_drm and not s.is_preview for s in track.streams):
-                raise DownloaderError("Поток недоступен (DRM).")
+                raise DownloaderError("err_stream_drm_short")
             audio_path, _used = await self._fetch_soundcloud_audio(track, work_dir)
             mp3 = await self._ffmpeg_to_mp3(audio_path, work_dir / "track.mp3")
             await tag_mp3(
@@ -859,10 +853,7 @@ class SourceSearch:
             )
             size = mp3.stat().st_size
             if size > self.settings.max_file_size:
-                raise FileTooBigError(
-                    f"Файл {size / 1024 / 1024:.1f} МБ больше лимита "
-                    f"{self.settings.max_file_size / 1024 / 1024:.0f} МБ."
-                )
+                raise FileTooBigError("err_file_too_big", size=f"{size / 1024 / 1024:.1f}", limit=f"{self.settings.max_file_size / 1024 / 1024:.0f}")
             return DownloadedTrack(
                 path=mp3,
                 title=track.title,
@@ -886,7 +877,7 @@ class SourceSearch:
 
         candidates = [s for s in track.streams if not s.is_drm and not s.is_preview]
         if not candidates:
-            raise DownloaderError("У трека нет доступных потоков.")
+            raise DownloaderError("err_no_streams")
         last_err: Exception | None = None
         for stream in candidates[:4]:
             try:
@@ -903,7 +894,7 @@ class SourceSearch:
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
                 continue
-        raise DownloaderError(f"Не удалось скачать поток: {last_err}")
+        raise DownloaderError("err_download_stream", details=last_err)
 
     async def _http_download(
         self,
@@ -931,7 +922,7 @@ class SourceSearch:
             if _looks_like_mp3(source):
                 shutil.copyfile(source, out)
                 return out
-            raise DownloaderError("ffmpeg не найден.")
+            raise DownloaderError("err_ffmpeg_missing_short")
         cmd = [
             self.settings.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(source), "-vn", "-map_metadata", "-1",
@@ -946,7 +937,7 @@ class SourceSearch:
                 shutil.copyfile(source, out)
                 return out
             raise DownloaderError(
-                "ffmpeg не смог сконвертировать: " + stderr.decode("utf-8", "replace")[:200]
+                "err_ffmpeg_convert", details=stderr.decode("utf-8", "replace")[:200]
             )
         return out
 
@@ -1023,7 +1014,7 @@ def _to_float(value: Any) -> float | None:
 def _short_ytdlp_error(msg: str) -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", msg)
     if "Sign in to confirm" in msg:
-        return "источник требует вход/куки (YouTube); попробуйте другой вариант."
+        return "err_ytdlp_login"
     if "Unsupported URL" in msg:
-        return "yt-dlp не поддерживает эту ссылку."
+        return "err_ytdlp_unsupported"
     return msg[:200]

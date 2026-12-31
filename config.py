@@ -11,6 +11,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from i18n import normalize_language
+
 ROOT_DIR = Path(__file__).resolve().parent
 
 
@@ -89,6 +91,7 @@ class Settings:
     cache_max_mb: int = 2048
     allowed_user_ids: frozenset[int] = frozenset()
     user_cooldown: float = 3.0
+    language: str = "en"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -125,6 +128,7 @@ class Settings:
             cache_max_mb=max(0, _get_int("CACHE_MAX_MB", 2048)),
             allowed_user_ids=frozenset(allowed),
             user_cooldown=max(0.0, _get_float("USER_COOLDOWN_SECONDS", 3.0)),
+            language=normalize_language(_get("LANGUAGE")),
         )
 
     def problems(self) -> list[str]:

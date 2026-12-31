@@ -193,7 +193,7 @@ async def download_hls(
     """
     pl = await fetch_playlist(http, playlist_url)
     if not pl.segments:
-        raise RuntimeError("В HLS-плейлисте нет сегментов")
+        raise RuntimeError("HLS playlist has no segments")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     sem = asyncio.Semaphore(concurrency)
@@ -252,7 +252,7 @@ def _seq_iv(seq: int) -> bytes:
 async def _aes128_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
     """AES-128-CBC с PKCS7. Использует cryptography, openssl или ffmpeg — что найдётся."""
     if len(key) != 16:
-        raise RuntimeError("Неверная длина ключа AES-128")
+        raise RuntimeError("Invalid AES-128 key length")
     # 1) cryptography
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # type: ignore
@@ -276,7 +276,7 @@ async def _aes128_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
         stdout, _ = await proc.communicate(input=data)
         if proc.returncode == 0:
             return _unpad(stdout)
-    raise RuntimeError("Нет доступного AES-128 декриптора (установите cryptography или openssl)")
+    raise RuntimeError("No AES-128 decryptor available (install cryptography or openssl)")
 
 
 def _unpad(data: bytes) -> bytes:

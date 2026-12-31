@@ -36,7 +36,10 @@ from errors import (
     FileTooBigError,
     GeoBlockedError,
     TooLongError,
+    error_text,
 )
+from i18n import DEFAULT_LANGUAGE, LANGUAGE_NAMES, SUPPORTED_LANGUAGES, normalize_language, t
+from storage import get_user_language, set_user_language
 from models import DownloadedTrack
 from soundcloud import extract_soundcloud_urls
 from sources import SOURCE_EMOJI, SOURCE_LABELS, SearchResult
@@ -44,19 +47,6 @@ from sources import SOURCE_EMOJI, SOURCE_LABELS, SearchResult
 log = logging.getLogger(__name__)
 
 router = Router(name="sc_downloader")
-
-HELP_TEXT = (
-    "🎧 <b>SoundCloud Downloader</b>\n\n"
-    "Пришлите ссылку на трек с SoundCloud — я скачаю его и отправлю вам mp3.\n"
-    "Если трек под DRM — бот сам поищет его на других источниках и скачает там.\n\n"
-    "Что можно присылать:\n"
-    "• <code>https://soundcloud.com/artist/track</code>\n"
-    "• приватные ссылки с токеном <code>…/track/s-XXXX</code>\n"
-    "• ссылки на плейлисты (<code>/sets/…</code>) — скачаю <b>все</b> треки и пришлю альбомами по 10\n\n"
-    "🔎 <b>Поиск по названию</b> — нажмите кнопку «Поиск» или отправьте /search\n"
-    "Команды: /search — поиск, /help — справка, /about — информация"
-)
-
 
 class SearchFlow(StatesGroup):
     waiting_query = State()
@@ -105,24 +95,29 @@ class AccessMiddleware(BaseMiddleware):
         settings: Settings | None = data.get("settings")
         user = getattr(event, "from_user", None)
         if settings is None or user is None:
+            data["lang"] = normalize_language(settings.language if settings else None)
             return await handler(event, data)
 
+        lang = get_user_language(user.id, settings.language)
+        data["lang"] = lang
+
         if settings.allowed_user_ids and user.id not in settings.allowed_user_ids:
-            await self._notify(event, "⛔ Доступ ограничен.")
+            await self._notify(event, t("access_denied", lang))
             return None
 
-        cooldown = settings.user_cooldown
-        if cooldown and cooldown > 0:
-            now = time.monotonic()
-            last = self._last.get(user.id)
-            if last is not None and now - last < cooldown:
-                wait = int(cooldown - (now - last)) + 1
-                await self._notify(event, f"⏳ Слишком часто. Подождите {wait} с.")
-                return None
-            self._last[user.id] = now
-            if len(self._last) > 5000:
-                cutoff = now - 3600
-                self._last = {k: v for k, v in self._last.items() if v >= cutoff}
+        # Защита от спама временно отключена
+        # cooldown = settings.user_cooldown
+        # if cooldown and cooldown > 0:
+        #     now = time.monotonic()
+        #     last = self._last.get(user.id)
+        #     if last is not None and now - last < cooldown:
+        #         wait = int(cooldown - (now - last)) + 1
+        #         await self._notify(event, f"⏳ Слишком часто. Подождите {wait} с.")
+        #         return None
+        #     self._last[user.id] = now
+        #     if len(self._last) > 5000:
+        #         cutoff = now - 3600
+        #         self._last = {k: v for k, v in self._last.items() if v >= cutoff}
         return await handler(event, data)
 
     @staticmethod
@@ -141,18 +136,28 @@ router.message.middleware(_access_middleware)
 router.callback_query.middleware(_access_middleware)
 
 
-# ------------------------------------------------------------------ клавиатуры
-
-
-def _main_keyboard() -> InlineKeyboardMarkup:
+def _main_keyboard(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🔎 Поиск по названию", callback_data="search:start")]
+            [InlineKeyboardButton(text=t("search_button", lang), callback_data="search:start")]
         ]
     )
 
 
-def _search_results_keyboard(results: list[SearchResult], sid: str) -> InlineKeyboardMarkup:
+def _lang_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🇬🇧 English", callback_data="lang:en"),
+                InlineKeyboardButton(text="🇷🇺 Русский", callback_data="lang:ru"),
+            ]
+        ]
+    )
+
+
+def _search_results_keyboard(
+    results: list[SearchResult], sid: str, lang: str = DEFAULT_LANGUAGE
+) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     for idx, r in enumerate(results):
         dur = f" · {int(r.duration // 60)}:{int(r.duration % 60):02d}" if r.duration else ""
@@ -162,7 +167,7 @@ def _search_results_keyboard(results: list[SearchResult], sid: str) -> InlineKey
         source = SOURCE_LABELS.get(r.source, r.source)
         text = f"{r.emoji} {title}{dur} · {source}"
         rows.append([InlineKeyboardButton(text=text, callback_data=f"pick:{sid}:{idx}")])
-    rows.append([InlineKeyboardButton(text="🔁 Другой запрос", callback_data="search:start")])
+    rows.append([InlineKeyboardButton(text=t("new_query_button", lang), callback_data="search:start")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -175,59 +180,81 @@ SOURCES_TEXT = (
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, settings: Settings, state: FSMContext) -> None:
+async def cmd_start(message: Message, settings: Settings, state: FSMContext, lang: str) -> None:
     await state.clear()
+    limits = t(
+        "start_limits", lang,
+        mb=settings.max_file_size // 1024 // 1024, minutes=settings.max_duration // 60,
+    )
     await message.answer(
-        HELP_TEXT
-        + f"\n\nЛимит: до {settings.max_file_size // 1024 // 1024} МБ и "
-        f"{settings.max_duration // 60} мин на трек.",
+        t("help_text", lang) + f"\n\n{limits}",
         parse_mode=ParseMode.HTML,
         disable_web_page_preview=True,
-        reply_markup=_main_keyboard(),
+        reply_markup=_main_keyboard(lang),
     )
 
 
 @router.message(Command("help"))
-async def cmd_help(message: Message, state: FSMContext) -> None:
+async def cmd_help(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
     await message.answer(
-        HELP_TEXT, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-        reply_markup=_main_keyboard(),
+        t("help_text", lang), parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+        reply_markup=_main_keyboard(lang),
     )
 
 
 @router.message(Command("about"))
-async def cmd_about(message: Message, state: FSMContext) -> None:
+async def cmd_about(message: Message, state: FSMContext, lang: str) -> None:
     await state.clear()
     await message.answer(
-        "Бот принимает ссылки SoundCloud и отправляет mp3.\n"
-        "Скачивание идёт через публичное API SoundCloud; если поток зашифрован (DRM) — "
-        "бот сам ищет ту же песню на других источниках (SoundCloud-перезаливы, Audius, "
-        "Rutube, Dailymotion, YouTube) и скачивает оттуда.\n\n"
-        "Поиск по названию ищет сразу по Spotify, Deezer, Apple Music, SoundCloud, Audius, "
-        "Rutube, Dailymotion и YouTube. Для каталогов (Spotify/Deezer/Apple Music) бот "
-        "сначала пробует найти полную версию на скачиваемых источниках; если её нет — "
-        "присылает 30-секундное превью и помечает его.\n\n"
-        "Поиск по названию: /search или кнопка «Поиск».",
+        t("about_text", lang),
         disable_web_page_preview=True,
-        reply_markup=_main_keyboard(),
+        reply_markup=_main_keyboard(lang),
     )
 
 
+@router.message(Command("lang"))
+async def cmd_lang(message: Message, state: FSMContext, lang: str) -> None:
+    await state.clear()
+    await message.answer(t("lang_pick", lang), reply_markup=_lang_keyboard())
+
+
+@router.callback_query(F.data.startswith("lang:"))
+async def cb_lang(cb: CallbackQuery, state: FSMContext) -> None:
+    code = (cb.data or "").split(":", 1)[-1]
+    if code not in SUPPORTED_LANGUAGES:
+        await cb.answer()
+        return
+    lang = code
+    set_user_language(cb.from_user.id, lang)
+    await state.clear()
+    text = t("lang_changed", lang, name=LANGUAGE_NAMES[lang])
+    await cb.answer(text)
+    if cb.message is not None:
+        try:
+            await cb.message.edit_text(text)
+        except Exception:  # noqa: BLE001
+            pass
+    if cb.message is not None:
+        await cb.message.answer(
+            t("help_text", lang),
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=_main_keyboard(lang),
+        )
+
+
 @router.message(Command("search"))
-async def cmd_search(message: Message, state: FSMContext) -> None:
+async def cmd_search(message: Message, state: FSMContext, lang: str) -> None:
     await state.set_state(SearchFlow.waiting_query)
     await message.answer(
-        "🔎 <b>Поиск музыки</b>\n\nОтправьте название трека и исполнителя "
-        "(например: <i>Silva Bumpa Test Us</i>).\n"
-        f"Ищу на: {SOURCES_TEXT}.\n"
-        "Потом выберете нужный вариант кнопкой.\n\n/start — отмена.",
+        t("search_intro", lang, sources=SOURCES_TEXT),
         parse_mode=ParseMode.HTML,
     )
 
 
 @router.callback_query(F.data == "search:start")
-async def cb_search_start(cb: CallbackQuery, state: FSMContext) -> None:
+async def cb_search_start(cb: CallbackQuery, state: FSMContext, lang: str) -> None:
     await state.set_state(SearchFlow.waiting_query)
     await cb.answer()
     # старая клавиатура остаётся у сообщения — убираем кнопки
@@ -237,10 +264,7 @@ async def cb_search_start(cb: CallbackQuery, state: FSMContext) -> None:
         except Exception:  # noqa: BLE001
             pass
         await cb.message.answer(
-            "🔎 <b>Поиск музыки</b>\n\nОтправьте название трека и исполнителя "
-            "(например: <i>Silva Bumpa Test Us</i>).\n"
-            f"Ищу на: {SOURCES_TEXT}.\n"
-            "Потом выберете нужный вариант кнопкой.\n\n/start — отмена.",
+            t("search_intro", lang, sources=SOURCES_TEXT),
             parse_mode=ParseMode.HTML,
         )
 
@@ -248,56 +272,53 @@ async def cb_search_start(cb: CallbackQuery, state: FSMContext) -> None:
 # ------------------------------------------------------------------ поиск
 
 
-async def _do_search(message: Message, query: str, downloader: Downloader) -> None:
-    status = await message.answer(
-        f"🔎 Ищу: <b>{_esc(query)}</b>\n"
-        "Опрашиваю Spotify, Deezer, Apple Music, SoundCloud, Audius, Rutube, Dailymotion, YouTube…"
-    )
+async def _do_search(message: Message, query: str, downloader: Downloader, lang: str) -> None:
+    status = await message.answer(t("search_status", lang, query=_esc(query)))
     await _send_chat_action(message, ChatAction.TYPING)
     try:
         results = await downloader.search(query, limit=8)
     except Exception as exc:  # noqa: BLE001
         log.exception("Ошибка поиска: %s", exc)
-        await _edit(status, "❌ Поиск не удался. Попробуйте позже.")
+        await _edit(status, t("search_failed", lang))
         return
 
     if not results:
-        await _edit(status, "😕 Ничего не нашлось. Попробуйте другой запрос.")
+        await _edit(status, t("search_empty", lang))
         return
 
     sid = _put_session(_user_key(message), SearchSession(results=results))
 
-    lines = [f"🔎 Нашёл по запросу: <b>{_esc(query)}</b>\n"]
+    lines = [t("search_found", lang, query=_esc(query))]
     for idx, r in enumerate(results, 1):
         dur = f" · {int(r.duration // 60)}:{int(r.duration % 60):02d}" if r.duration else ""
         lines.append(
             f"{idx}. {r.emoji} {_clip_esc(r.title, 60)}{dur} — <i>{_clip_esc(r.artist, 30)}</i> "
             f"({r.label})"
         )
-    lines.append("\nНажмите на вариант ниже, чтобы скачать mp3.")
+    lines.append(t("search_pick_hint", lang))
     await _edit(
         status,
         "\n".join(lines)[:4096],
-        reply_markup=_search_results_keyboard(results, sid),
+        reply_markup=_search_results_keyboard(results, sid, lang),
     )
 
 
 @router.message(SearchFlow.waiting_query, F.text & ~F.text.startswith("/"))
-async def on_search_query(message: Message, state: FSMContext, downloader: Downloader) -> None:
+async def on_search_query(message: Message, state: FSMContext, downloader: Downloader, lang: str) -> None:
     query = (message.text or "").strip()
     if not query:
         return
     # если прислали ссылку — выходим из поиска и обрабатываем как ссылку
     if extract_soundcloud_urls(query):
         await state.clear()
-        await _handle_urls(message, extract_soundcloud_urls(query)[0], downloader)
+        await _handle_urls(message, extract_soundcloud_urls(query)[0], downloader, lang)
         return
     await state.clear()
-    await _do_search(message, query, downloader)
+    await _do_search(message, query, downloader, lang)
 
 
 @router.callback_query(F.data.startswith("pick:"))
-async def cb_pick(cb: CallbackQuery, downloader: Downloader) -> None:
+async def cb_pick(cb: CallbackQuery, downloader: Downloader, lang: str) -> None:
     await cb.answer()
     if cb.message is None:
         return
@@ -313,27 +334,30 @@ async def cb_pick(cb: CallbackQuery, downloader: Downloader) -> None:
         return
     if not session or session.sid != sid or idx < 0 or idx >= len(session.results):
         try:
-            await cb.message.edit_text("⚠️ Список устарел. Запустите поиск заново: /search")
+            await cb.message.edit_text(t("session_expired", lang))
         except Exception:  # noqa: BLE001
             pass
         return
     result = session.results[idx]
     await _send_chat_action(cb.message, ChatAction.TYPING)
     status = await cb.message.answer(
-        f"⬇️ Ищу и скачиваю: <b>{_clip_esc(result.title, 80)}</b> ({result.label})…"
+        t("pick_downloading", lang, title=_clip_esc(result.title, 80), label=result.label)
     )
     await _send_chat_action(cb.message, ChatAction.UPLOAD_VOICE)
     try:
         downloaded = await downloader.download_external(result)
     except FileTooBigError as exc:
-        await _edit(status, f"📦 {exc}")
+        await _edit(status, t("file_too_big_prefix", lang, reason=error_text(exc, lang)))
         return
     except DownloaderError as exc:
-        await _edit(status, f"❌ {result.label}: {exc}")
+        await _edit(
+            status,
+            t("source_failed_prefix", lang, label=result.label, reason=error_text(exc, lang)),
+        )
         return
     except Exception as exc:  # noqa: BLE001
         log.exception("Ошибка скачивания выбранного результата: %s", exc)
-        await _edit(status, "❌ Не удалось скачать этот вариант. Попробуйте другой.")
+        await _edit(status, t("pick_failed", lang))
         return
     try:
         thumb = (
@@ -341,14 +365,15 @@ async def cb_pick(cb: CallbackQuery, downloader: Downloader) -> None:
             if downloaded.telegram_file_id
             else await _make_thumbnail(downloader, downloaded.artwork_url)
         )
-        await _deliver(cb.message, downloaded, thumb, downloader=downloader)
-        note = ""
-        if downloaded.preview:
-            note = "\n⚠️ <i>Полная версия не нашлась — это 30-секундное превью.</i>"
+        await _deliver(cb.message, downloaded, thumb, downloader=downloader, lang=lang)
+        note = t("preview_note", lang) if downloaded.preview else ""
         await _edit(
             status,
-            f"✅ Готово: {_esc(downloaded.artist)} — {_esc(downloaded.title)}\n"
-            f"<i>Источник: {SOURCE_LABELS.get(downloaded.source, downloaded.source)}</i>{note}",
+            t(
+                "done_with_source", lang,
+                artist=_esc(downloaded.artist), title=_esc(downloaded.title),
+                source=SOURCE_LABELS.get(downloaded.source, downloaded.source), note=note,
+            ),
         )
     finally:
         downloader.release(downloaded)
@@ -358,75 +383,71 @@ async def cb_pick(cb: CallbackQuery, downloader: Downloader) -> None:
 
 
 @router.message(F.text & ~F.text.startswith("/"))
-async def on_text(message: Message, downloader: Downloader) -> None:
-    urls = extract_soundcloud_urls(message.text or "")
-    if not urls:
-        await message.answer(
-            "Пришлите ссылку на SoundCloud, например:\n"
-            "<code>https://soundcloud.com/artist/track</code>\n\n"
-            "Или найдите трек по названию через кнопку «🔎 Поиск».",
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
-            reply_markup=_main_keyboard(),
-        )
+async def on_text(message: Message, downloader: Downloader, lang: str) -> None:
+    text = (message.text or "").strip()
+    urls = extract_soundcloud_urls(text)
+    if urls:
+        await _handle_urls(message, urls[0], downloader, lang)
         return
-    await _handle_urls(message, urls[0], downloader)
+    # не ссылка — считаем текст поисковым запросом и сразу ищем по нему
+    if text:
+        await _do_search(message, text, downloader, lang)
 
 
-async def _handle_urls(message: Message, url: str, downloader: Downloader) -> None:
+async def _handle_urls(message: Message, url: str, downloader: Downloader, lang: str) -> None:
     # быстрый путь: ссылка и все её треки уже в кеше — без статус-сообщений и сети
     resolved = await downloader.cached_resolve(url)
     status_msg: Message | None = None
     if resolved is None:
-        status_msg = await message.answer("🔍 Разбираю ссылку…")
+        status_msg = await message.answer(t("resolving", lang))
         await _send_chat_action(message, ChatAction.TYPING)
         try:
             resolved = await downloader.resolve(url)
         except DownloaderError as exc:
-            await _edit(status_msg, f"❌ {exc}")
+            await _edit(status_msg, t("error_prefix", lang, reason=error_text(exc, lang)))
             return
         except Exception as exc:  # noqa: BLE001
             log.exception("Ошибка разбора ссылки: %s", exc)
-            await _edit(status_msg, "❌ Не удалось разобрать ссылку. Попробуйте позже.")
+            await _edit(status_msg, t("resolve_failed", lang))
             return
 
     tracks = resolved.tracks
     if len(tracks) > 1:
-        title = resolved.playlist_title or "Плейлист"
+        title = resolved.playlist_title or t("playlist_default_title", lang)
         await _send_playlist(
             message, downloader, tracks, title,
-            cover_url=resolved.playlist_artwork, status_msg=status_msg,
+            cover_url=resolved.playlist_artwork, status_msg=status_msg, lang=lang,
         )
     else:
-        await _send_single(message, status_msg, downloader, tracks[0])
+        await _send_single(message, status_msg, downloader, tracks[0], lang)
 
 
 async def _send_single(
-    message: Message, status_msg: Message | None, downloader: Downloader, track
+    message: Message, status_msg: Message | None, downloader: Downloader, track, lang: str
 ) -> None:
-    await _edit(status_msg, f"⬇️ Скачиваю: <b>{_esc(track.display_name)}</b>…")
+    await _edit(status_msg, t("downloading_track", lang, name=_esc(track.display_name)))
     await _send_chat_action(message, ChatAction.UPLOAD_VOICE)
 
     try:
         downloaded = await downloader.download_track(track)
     except DRMProtectedError as exc:
-        await _drm_fallback(message, status_msg, downloader, track, str(exc))
+        await _drm_fallback(message, status_msg, downloader, track, error_text(exc, lang), lang)
         return
     except FileTooBigError as exc:
-        await _edit(status_msg, f"📦 {exc}")
+        await _edit(status_msg, t("file_too_big_prefix", lang, reason=error_text(exc, lang)))
         return
     except TooLongError as exc:
-        await _edit(status_msg, f"⏱ {exc}")
+        await _edit(status_msg, t("too_long_prefix", lang, reason=error_text(exc, lang)))
         return
     except GeoBlockedError as exc:
-        await _edit(status_msg, f"🌍 {exc}")
+        await _edit(status_msg, t("geo_blocked_prefix", lang, reason=error_text(exc, lang)))
         return
     except DownloaderError as exc:
-        await _edit(status_msg, f"❌ {exc}")
+        await _edit(status_msg, t("error_prefix", lang, reason=error_text(exc, lang)))
         return
     except Exception as exc:  # noqa: BLE001
         log.exception("Ошибка загрузки: %s", exc)
-        await _edit(status_msg, "❌ Не удалось скачать трек.")
+        await _edit(status_msg, t("download_failed", lang))
         return
 
     try:
@@ -435,20 +456,24 @@ async def _send_single(
             if downloaded.telegram_file_id
             else await _make_thumbnail(downloader, downloaded.artwork_url)
         )
-        await _deliver(message, downloaded, thumb, downloader=downloader)
-        await _edit(status_msg, f"✅ Готово: {_esc(downloaded.artist)} — {_esc(downloaded.title)}")
+        await _deliver(message, downloaded, thumb, downloader=downloader, lang=lang)
+        await _edit(
+            status_msg,
+            t("done", lang, artist=_esc(downloaded.artist), title=_esc(downloaded.title)),
+        )
     finally:
         downloader.release(downloaded)
 
 
 async def _drm_fallback(
-    message: Message, status_msg: Message | None, downloader: Downloader, track, reason: str
+    message: Message, status_msg: Message | None, downloader: Downloader, track, reason: str,
+    lang: str,
 ) -> None:
     """Трек под DRM — ищем ту же песню на других источниках и скачиваем там."""
     query = f"{track.uploader} {track.title}".strip() if track.uploader else track.title
     await _edit(
         status_msg,
-        f"🔒 {_esc(reason)}\n\n🔎 Ищу «<b>{_esc(query)}</b>» на других источниках…",
+        t("drm_searching", lang, reason=_esc(reason), query=_esc(query)),
     )
     try:
         downloaded, candidates = await downloader.find_alternative(
@@ -456,7 +481,7 @@ async def _drm_fallback(
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("Ошибка альтернативного поиска: %s", exc)
-        await _edit(status_msg, f"🔒 {_esc(reason)}\n\n❌ Поиск на других источниках не удался.")
+        await _edit(status_msg, t("alt_search_failed", lang, reason=_esc(reason)))
         return
 
     if downloaded is not None:
@@ -467,10 +492,10 @@ async def _drm_fallback(
                 if downloaded.telegram_file_id
                 else await _make_thumbnail(downloader, downloaded.artwork_url)
             )
-            await _deliver(message, downloaded, thumb, downloader=downloader)
+            await _deliver(message, downloaded, thumb, downloader=downloader, lang=lang)
             await _edit(
                 status_msg,
-                f"✅ {_esc(downloaded.artist)} — {_esc(downloaded.title)}",
+                t("done", lang, artist=_esc(downloaded.artist), title=_esc(downloaded.title)),
             )
         finally:
             downloader.release(downloaded)
@@ -481,17 +506,11 @@ async def _drm_fallback(
         sid = _put_session(_user_key(message), SearchSession(results=candidates))
         await _edit(
             status_msg,
-            f"🔒 {_esc(reason)}\n\n"
-            "Автоматически скачать с других источников не вышло, но вот что нашлось. "
-            "Выберите вариант:",
-            reply_markup=_search_results_keyboard(candidates, sid),
+            t("alt_candidates", lang, reason=_esc(reason)),
+            reply_markup=_search_results_keyboard(candidates, sid, lang),
         )
     else:
-        await _edit(
-            status_msg,
-            f"🔒 {_esc(reason)}\n\n"
-            "На других источниках тоже ничего не нашлось. Попробуйте поиск по названию: /search",
-        )
+        await _edit(status_msg, t("alt_none", lang, reason=_esc(reason)))
 
 
 ALBUM_MAX_ITEMS = 10          # лимит Telegram: 2..10 элементов в альбоме
@@ -629,6 +648,7 @@ async def _send_albums(
     message: Message,
     downloader: Downloader,
     items: list[tuple[DownloadedTrack, Path | None]],
+    lang: str | None = None,
 ) -> int:
     """Отправляет треки альбомами по 10. Возвращает число успешно отправленных."""
     sent = 0
@@ -643,7 +663,7 @@ async def _send_albums(
         if len(batch) == 1:
             d, thumb = batch[0]
             try:
-                await _deliver(message, d, thumb, downloader=downloader)
+                await _deliver(message, d, thumb, downloader=downloader, lang=lang)
                 count = 1
             except Exception as exc:  # noqa: BLE001
                 log.warning("Не удалось отправить %s: %s", d.title, exc)
@@ -658,7 +678,7 @@ async def _send_albums(
                 log.warning("Альбом не отправился (%s), отправляю по одному", exc)
                 for d, thumb in batch:
                     try:
-                        await _deliver(message, d, thumb, downloader=downloader)
+                        await _deliver(message, d, thumb, downloader=downloader, lang=lang)
                         count += 1
                     except Exception as exc2:  # noqa: BLE001
                         log.warning("Не удалось отправить %s: %s", d.title, exc2)
@@ -686,6 +706,7 @@ async def _send_playlist(
     title: str,
     cover_url: str | None = None,
     status_msg: Message | None = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> None:
     """Скачивает весь плейлист и присылает его альбомами по 10 (с обложками треков)."""
     total = len(tracks)
@@ -695,8 +716,8 @@ async def _send_playlist(
     # всё уже в кеше с file_id — отправляем сразу, без статус-сообщения
     status: Message | None = status_msg
     if status is None and not all_have_file_id:
-        status = await message.answer(f"📦 <b>{_esc(title)}</b>")
-    await _edit(status, f"📦 <b>{_esc(title)}</b>\n⬇️ 0/{total}")
+        status = await message.answer(t("playlist_header", lang, title=_esc(title)))
+    await _edit(status, t("playlist_progress", lang, title=_esc(title), done=0, total=total))
 
     # обложка плейлиста — для треков без собственной обложки
     cover_thumb = (
@@ -718,7 +739,7 @@ async def _send_playlist(
         if not force and now - last_edit < 2.5:
             return
         last_edit = now
-        await _edit(status, f"📦 <b>{_esc(title)}</b>\n⬇️ {done}/{total}")
+        await _edit(status, t("playlist_progress", lang, title=_esc(title), done=done, total=total))
 
     async def download_chunk(chunk: list) -> list[DownloadedTrack | None]:
         async def worker(track):
@@ -755,7 +776,9 @@ async def _send_playlist(
                 for track, d in zip(chunk, results):
                     if d is None:
                         failed.append(
-                            track.title if track.title and track.title != "Без названия" else "трек"
+                            track.title
+                            if track.title and track.title != "Без названия"
+                            else t("track_word", lang)
                         )
                         continue
                     if d.telegram_file_id:
@@ -764,7 +787,7 @@ async def _send_playlist(
                         thumb = await _make_thumbnail(downloader, d.artwork_url) or cover_thumb
                     items.append((d, thumb))
                 if items:
-                    sent += await _send_albums(message, downloader, items)
+                    sent += await _send_albums(message, downloader, items, lang)
             finally:
                 for d in results:
                     if d is not None:
@@ -782,14 +805,16 @@ async def _send_playlist(
         short = ", ".join(failed[:5]) + ("…" if len(failed) > 5 else "")
         await _edit(
             status,
-            f"📦 <b>{_esc(title)}</b>\n"
-            f"✅ Отправлено: {sent} из {total}\n"
-            f"❌ Не удалось: {len(failed)} ({_esc(short)})",
+            t(
+                "playlist_partial_summary", lang,
+                title=_esc(title), sent=sent, total=total,
+                failed=len(failed), names=_esc(short),
+            ),
         )
     else:
         await _edit(
             status,
-            f"📦 <b>{_esc(title)}</b>\n✅ Отправлено: {sent} из {total}",
+            t("playlist_sent_summary", lang, title=_esc(title), sent=sent, total=total),
         )
 
 
@@ -799,15 +824,17 @@ async def _deliver(
     thumb: Path | None = None,
     caption: str | None = None,
     downloader: Downloader | None = None,
+    lang: str | None = None,
 ) -> Message | None:
     if caption is None:
         caption = f"<b>{_esc(downloaded.artist)}</b> — {_esc(downloaded.title)}"
         if downloaded.genre:
             caption += f"\n<i>#{_esc(downloaded.genre)}</i>"
         if downloaded.preview:
-            caption += "\n⚠️ <i>Превью 30 секунд (полная версия не найдена)</i>"
+            caption += "\n" + t("preview_caption", lang)
         if downloaded.source and downloaded.source != "soundcloud":
-            caption += f"\n<i>Источник: {SOURCE_EMOJI.get(downloaded.source, '')} {SOURCE_LABELS.get(downloaded.source, downloaded.source)}</i>"
+            source = f"{SOURCE_EMOJI.get(downloaded.source, '')} {SOURCE_LABELS.get(downloaded.source, downloaded.source)}"
+            caption += "\n" + t("source_line", lang, source=source)
         caption = caption[:1024]
 
     if downloaded.telegram_file_id:
@@ -901,6 +928,6 @@ def _safe_filename(name: str | None) -> str:
 
 
 @router.message(F.text.startswith("/"))
-async def on_unknown_command(message: Message) -> None:
+async def on_unknown_command(message: Message, lang: str) -> None:
     """Любая неизвестная команда — регистрируется последней, после /start, /search и т.д."""
-    await message.answer("Неизвестная команда. /help — справка")
+    await message.answer(t("unknown_command", lang))

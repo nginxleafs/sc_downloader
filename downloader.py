@@ -135,17 +135,17 @@ class Downloader:
     @property
     def http(self) -> HttpClient:
         if self._http is None:
-            raise RuntimeError("Downloader не запущен")
+            raise RuntimeError("Downloader is not running")
         return self._http
 
     def _sc(self) -> SoundCloud:
         if self._soundcloud is None:
-            raise RuntimeError("Downloader не запущен")
+            raise RuntimeError("Downloader is not running")
         return self._soundcloud
 
     def _src(self) -> SourceSearch:
         if self._sources is None:
-            raise RuntimeError("Downloader не запущен")
+            raise RuntimeError("Downloader is not running")
         return self._sources
 
     # ------------------------------------------------------------------ resolve
@@ -189,7 +189,7 @@ class Downloader:
     async def resolve(self, text: str) -> ResolvedRequest:
         urls = extract_soundcloud_urls(text)
         if not urls:
-            raise DownloadFailedError("Не вижу ссылку на SoundCloud.")
+            raise DownloadFailedError("err_not_a_link")
         url = urls[0]
         fast = await self.cached_resolve(url)
         if fast is not None:
@@ -230,9 +230,9 @@ class Downloader:
                 except (KeyError, TypeError, ValueError) as exc:
                     log.info("Трек из плейлиста пропущен: %s", exc)
             if not tracks:
-                raise DownloadFailedError("В плейлисте нет доступных треков.")
+                raise DownloadFailedError("err_empty_playlist")
             cover = _playlist_cover(playlist, tracks)
-            title = playlist.get("title") or "Плейлист"
+            title = playlist.get("title") or ""
             self.cache.put_link(
                 url,
                 {
@@ -249,16 +249,16 @@ class Downloader:
 
         if kind == "user":
             raise DownloadFailedError(
-                "Ссылки на профиль пока не поддерживаются — пришлите ссылку на трек или плейлист."
+                "err_user_profile"
             )
-        raise DownloadFailedError("Эта ссылка SoundCloud не поддерживается.")
+        raise DownloadFailedError("err_unsupported_link")
 
     def _validate_track(self, track: Track) -> None:
         if not track.streamable and track.policy == "BLOCK":
-            raise GeoBlockedError("Трек недоступен для прослушивания.")
+            raise GeoBlockedError("err_geo_blocked")
         if track.duration and track.duration > self.settings.max_duration:
             mins = int(self.settings.max_duration // 60)
-            raise TooLongError(f"Трек длиннее {mins} мин — такое не отправляю.")
+            raise TooLongError("err_too_long", minutes=mins)
 
     # ------------------------------------------------------------------ download
 
@@ -285,10 +285,7 @@ class Downloader:
             # размер проверяем после вставки обложки/тегов — файл мог подрасти
             size = mp3_path.stat().st_size
             if size > self.settings.max_file_size:
-                raise FileTooBigError(
-                    f"Файл {size / 1024 / 1024:.1f} МБ больше лимита "
-                    f"{self.settings.max_file_size / 1024 / 1024:.0f} МБ."
-                )
+                raise FileTooBigError("err_file_too_big", size=f"{size / 1024 / 1024:.1f}", limit=f"{self.settings.max_file_size / 1024 / 1024:.0f}")
             result = DownloadedTrack(
                 path=mp3_path,
                 title=track.title,
@@ -319,9 +316,9 @@ class Downloader:
             drm = [s for s in track.streams if s.is_drm]
             if drm:
                 raise DRMProtectedError(
-                    "Трек отдаётся только в защищённом потоке (DRM) и не поддаётся обычному скачиванию."
+                    "err_drm"
                 )
-            raise DownloadFailedError("У трека нет доступных потоков.")
+            raise DownloadFailedError("err_no_streams")
 
         errors: list[str] = []
         for stream in candidates[:6]:
@@ -347,12 +344,12 @@ class Downloader:
                 errors.append(f"{stream.preset}: {exc}")
 
         raise DownloadFailedError(
-            "Не удалось скачать поток. " + ("; ".join(errors[:3]) if errors else "")
+            "err_stream_failed", details="; ".join(errors[:3])
         )
 
     async def _to_mp3(self, source: Path, work_dir: Path, track: Track) -> Path:
         if not self.settings.ffmpeg:
-            raise DownloadFailedError("ffmpeg не найден — нечем конвертировать в mp3.")
+            raise DownloadFailedError("err_ffmpeg_missing")
         out = work_dir / "track.mp3"
         # определим, не является ли файл уже mp3 — тогда просто копируем/ремюксим без потерь
         cmd = [
@@ -373,7 +370,7 @@ class Downloader:
                 shutil.copyfile(source, out)
                 return out
             raise DownloadFailedError(
-                "ffmpeg не смог сконвертировать файл: " + stderr.decode("utf-8", "replace")[:200]
+                "err_ffmpeg_convert", details=stderr.decode("utf-8", "replace")[:200]
             )
         return out
 

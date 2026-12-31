@@ -70,7 +70,7 @@ class HttpClient:
     @property
     def session(self) -> aiohttp.ClientSession:
         if self._session is None:
-            raise RuntimeError("HttpClient используется вне async with")
+            raise RuntimeError("HttpClient used outside of async with")
         return self._session
 
     def _retry_delay(self, attempt: int, response: aiohttp.ClientResponse | None = None) -> float:
