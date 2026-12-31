@@ -420,7 +420,7 @@ class Downloader:
 
     async def download_external(self, result: SearchResult) -> DownloadedTrack:
         """Скачивает результат поиска через внешний источник (yt-dlp → mp3)."""
-        key = key_for_url(result.url)
+        key = key_for_url(result.url, result.title)
         cached = self.cache.get(key)
         if cached is not None:
             return cached
@@ -446,7 +446,9 @@ class Downloader:
                 return cached
             for query in _alternative_queries(track):
                 alt, _candidates = await self.find_alternative(
-                    query, expected_duration=track.duration, use_cache=True
+                    query, expected_duration=track.duration, use_cache=True,
+                    # Передаем название трека для более точного кеша
+                    track_title=track.title
                 )
                 if alt is not None:
                     self.apply_source_metadata(alt, track)
@@ -493,7 +495,8 @@ class Downloader:
         )
 
     async def find_alternative(
-        self, query: str, expected_duration: float | None = None, use_cache: bool = True
+        self, query: str, expected_duration: float | None = None, use_cache: bool = True,
+        track_title: str | None = None
     ) -> tuple[DownloadedTrack | None, list[SearchResult]]:
         """Пробует найти и скачать трек на других источниках.
 
@@ -507,7 +510,7 @@ class Downloader:
         ordered = sorted(candidates, key=lambda r: (-r.score, r.source != "soundcloud"))
         for cand in ordered[:4]:
             if use_cache:
-                cached = self.cache.get(key_for_url(cand.url))
+                cached = self.cache.get(key_for_url(cand.url, title=track_title or cand.title))
                 if cached is not None:
                     return cached, candidates
             try:

@@ -19,8 +19,11 @@ log = logging.getLogger(__name__)
 LINK_TTL = 15 * 60.0
 
 
-def key_for_url(url: str) -> str:
-    return "ext-" + hashlib.sha1((url or "").encode("utf-8")).hexdigest()[:20]
+def key_for_url(url: str, title: str | None = None) -> str:
+    content = url or ""
+    if title:
+        content += f"|{title}"
+    return "ext-" + hashlib.sha1(content.encode("utf-8")).hexdigest()[:20]
 
 
 def key_for_sc_track(track_id: int) -> str:
