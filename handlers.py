@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -241,17 +242,10 @@ async def _do_search(message: Message, query: str, downloader: Downloader, lang:
 
     sid = _put_session(_user_key(message), SearchSession(results=results))
 
-    lines = [t("search_found", lang, query=_esc(query))]
-    for idx, r in enumerate(results, 1):
-        dur = f" · {int(r.duration // 60)}:{int(r.duration % 60):02d}" if r.duration else ""
-        lines.append(
-            f"{idx}. {r.emoji} {_clip_esc(r.title, 60)}{dur} — <i>{_clip_esc(r.artist, 30)}</i> "
-            f"({r.label})"
-        )
-    lines.append(t("search_pick_hint", lang))
+    # список уже есть в виде кнопок — текст сообщения только заголовок
     await _edit(
         status,
-        "\n".join(lines)[:4096],
+        t("search_choose", lang),
         reply_markup=_search_results_keyboard(results, sid, lang),
     )
 
@@ -608,8 +602,13 @@ async def _send_albums(
     downloader: Downloader,
     items: list[tuple[DownloadedTrack, Path | None]],
     lang: str | None = None,
+    after_batch: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
-    """Отправляет треки альбомами по 10. Возвращает число успешно отправленных."""
+    """Отправляет треки альбомами по 10. Возвращает число успешно отправленных.
+
+    ``after_batch`` вызывается после каждой отправленной части — так индикатор плейлиста
+    всегда остаётся последним сообщением в чате.
+    """
     sent = 0
     batch: list[tuple[DownloadedTrack, Path | None]] = []
     batch_bytes = 0
@@ -645,6 +644,8 @@ async def _send_albums(
         sent += count
         batch = []
         batch_bytes = 0
+        if count and after_batch is not None:
+            await after_batch()
         return count
 
     for d, thumb in items:
@@ -738,16 +739,20 @@ async def _send_playlist(
         if flush_task is not None and not flush_task.done():
             flush_task.cancel()
 
+    # не больше CONCURRENCY треков плейлиста одновременно (вместе с поиском замен и сетью)
+    slots = asyncio.Semaphore(max(1, downloader.settings.concurrency))
+
     async def download_chunk(chunk: list) -> list[DownloadedTrack | None]:
         async def worker(track):
             nonlocal done
             try:
-                if isinstance(track, CatalogTrack):
-                    coro = downloader.download_catalog_track(track)
-                else:
-                    coro = downloader.download_track_or_alternative(track)
-                # один «зависший» трек не должен держать весь альбом
-                return await asyncio.wait_for(coro, timeout=PLAYLIST_TRACK_TIMEOUT)
+                async with slots:
+                    if isinstance(track, CatalogTrack):
+                        coro = downloader.download_catalog_track(track)
+                    else:
+                        coro = downloader.download_track_or_alternative(track)
+                    # один «зависший» трек не должен держать весь альбом
+                    return await asyncio.wait_for(coro, timeout=PLAYLIST_TRACK_TIMEOUT)
             except asyncio.TimeoutError:
                 log.warning("Playlist: '%s' timed out after %.0f s", track.title, PLAYLIST_TRACK_TIMEOUT)
             except DownloaderError as exc:
@@ -793,13 +798,14 @@ async def _send_playlist(
                         thumb = await _make_thumbnail(downloader, d.artwork_url) or cover_thumb
                     items.append((d, thumb))
                 if items:
-                    sent += await _send_albums(message, downloader, items, lang)
+                    sent += await _send_albums(
+                        message, downloader, items, lang, after_batch=repost_progress
+                    )
             finally:
                 for d in results:
                     if d is not None:
                         downloader.release(d)
-            # индикатор — последним сообщением в чате, чтобы его было видно в длинном плейлисте
-            await repost_progress()
+
     finally:
         if next_task is not None and not next_task.done():
             next_task.cancel()

@@ -34,27 +34,41 @@ CATALOG: dict[str, dict[str, str]] = {
     },
     "help_text": {
         "ru": (
-            "🎧 <b>SoundCloud Downloader</b>\n\n"
-            "Пришлите ссылку на трек с SoundCloud — я скачаю его и отправлю вам mp3.\n"
-            "Если трек под DRM — бот сам поищет его на других источниках и скачает там.\n\n"
-            "Что можно присылать:\n"
-            "• <code>https://soundcloud.com/artist/track</code>\n"
-            "• приватные ссылки с токеном <code>…/track/s-XXXX</code>\n"
-            "• ссылки на плейлисты (<code>/sets/…</code>) — скачаю <b>все</b> треки и пришлю альбомами по 10\n"
-            "• ссылки Spotify, Deezer и Apple Music (трек, альбом, плейлист) — найду каждый трек и скачаю его\n\n"
-            "🔎 <b>Поиск по названию</b> — просто напишите название трека и исполнителя\n"
+            "🎧 <b>Music Downloader</b>\n\n"
+            "Я скачиваю музыку и присылаю её вам mp3-файлом. Источников несколько — "
+            "можно прислать ссылку с любого из них или просто написать название трека.\n\n"
+            "<b>Что можно присылать</b>\n"
+            "• Ссылку <b>SoundCloud</b>: трек, плейлист (<code>/sets/…</code>) или приватную ссылку (<code>…/track/s-XXXX</code>). "
+            "Плейлист скачиваю <b>целиком</b> и присылаю альбомами по 10.\n"
+            "• Ссылку <b>Spotify</b>, <b>Deezer</b> или <b>Apple Music</b>: трек, альбом или плейлист. "
+            "Файлы оттуда не берутся: я ищу каждый трек на скачиваемых источниках. Плейлисты Apple Music не поддерживаются.\n"
+            "• <b>Название</b> трека и исполнителя: поищу сразу на всех сервисах и покажу варианты кнопками.\n\n"
+            "<b>Откуда я скачиваю</b>\n"
+            "• SoundCloud (включая перезаливы)\n"
+            "• Audius\n"
+            "• Rutube\n"
+            "• Dailymotion\n"
+            "• YouTube\n\n"
+            "Если трек на SoundCloud защищён DRM, я сам найду его на других источниках из этого списка.\n\n"
             "Команды: /help — справка, /about — информация, /lang — язык"
         ),
         "en": (
-            "🎧 <b>SoundCloud Downloader</b>\n\n"
-            "Send a SoundCloud track link — I will download it and send you the mp3.\n"
-            "If the track is DRM-protected, the bot will search for it on other sources and download it there.\n\n"
-            "What you can send:\n"
-            "• <code>https://soundcloud.com/artist/track</code>\n"
-            "• private links with a token <code>…/track/s-XXXX</code>\n"
-            "• playlist links (<code>/sets/…</code>) — I will download <b>all</b> tracks and send them in albums of 10\n"
-            "• Spotify, Deezer and Apple Music links (track, album, playlist) — I will find each track and download it\n\n"
-            "🔎 <b>Search by title</b> — just type the track title and artist\n"
+            "🎧 <b>Music Downloader</b>\n\n"
+            "I download music and send it to you as an mp3 file. There are several sources — "
+            "send a link from any of them, or just type a track title.\n\n"
+            "<b>What you can send</b>\n"
+            "• a <b>SoundCloud</b> link: a track, a playlist (<code>/sets/…</code>) or a private link (<code>…/track/s-XXXX</code>). "
+            "I download the whole playlist and send it in albums of 10.\n"
+            "• a <b>Spotify</b>, <b>Deezer</b> or <b>Apple Music</b> link: a track, an album or a playlist. "
+            "The files are not taken from there: I search for each track on downloadable sources. Apple Music playlists are not supported.\n"
+            "• a track <b>title</b> and artist: I search all services at once and show the options as buttons.\n\n"
+            "<b>Where I download from</b>\n"
+            "• SoundCloud (including re-uploads)\n"
+            "• Audius\n"
+            "• Rutube\n"
+            "• Dailymotion\n"
+            "• YouTube\n\n"
+            "If a SoundCloud track is DRM-protected, I find it myself on the other sources from this list.\n\n"
             "Commands: /help — help, /about — info, /lang — language"
         ),
     },
@@ -91,6 +105,10 @@ CATALOG: dict[str, dict[str, str]] = {
         "en": "Language switched: {name}",
     },
     # ------------------------------------------------------------ поиск
+    "search_choose": {
+        "ru": "Выберите:",
+        "en": "Choose:",
+    },
     "search_status": {
         "ru": (
             "🔎 Ищу: <b>{query}</b>\n"
@@ -108,14 +126,6 @@ CATALOG: dict[str, dict[str, str]] = {
     "search_empty": {
         "ru": "😕 Ничего не нашлось. Попробуйте другой запрос.",
         "en": "😕 Nothing found. Try a different query.",
-    },
-    "search_found": {
-        "ru": "🔎 Нашёл по запросу: <b>{query}</b>\n",
-        "en": "🔎 Found for the query: <b>{query}</b>\n",
-    },
-    "search_pick_hint": {
-        "ru": "\nНажмите на вариант ниже, чтобы скачать mp3.",
-        "en": "\nTap an option below to download the mp3.",
     },
     "session_expired": {
         "ru": "⚠️ Список устарел. Напишите запрос заново.",
